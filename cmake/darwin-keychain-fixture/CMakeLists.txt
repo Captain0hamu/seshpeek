@@ -1,0 +1,22 @@
+cmake_minimum_required(VERSION 3.20)
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  project(darwin-keychain-fixture LANGUAGES C)
+  include(CTest)
+endif()
+if(NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  message(FATAL_ERROR "Native macOS is required; this fixture is not emulated")
+endif()
+get_filename_component(_verification "${CMAKE_CURRENT_LIST_DIR}/../.." ABSOLUTE)
+find_library(_security_framework Security REQUIRED)
+find_library(_corefoundation_framework CoreFoundation REQUIRED)
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+add_executable(test-darwin-keychain-fixture "${_verification}/tests/test_darwin_keychain_fixture.c")
+set_target_properties(test-darwin-keychain-fixture PROPERTIES C_STANDARD 17 C_STANDARD_REQUIRED YES C_EXTENSIONS NO)
+# The private file-keychain lifecycle API is deprecated but remains the public
+# API for this explicitly isolated legacy-keychain fixture, not product code.
+target_compile_options(test-darwin-keychain-fixture PRIVATE -Wall -Wextra -Werror -Wno-deprecated-declarations)
+target_compile_definitions(test-darwin-keychain-fixture PRIVATE _DARWIN_C_SOURCE)
+target_link_libraries(test-darwin-keychain-fixture PRIVATE "${_security_framework}" "${_corefoundation_framework}")
+add_test(NAME darwin-keychain-fixture COMMAND "${Python3_EXECUTABLE}"
+  "${_verification}/tests/test_darwin_keychain_fixture.py" $<TARGET_FILE:test-darwin-keychain-fixture>)
+set_tests_properties(darwin-keychain-fixture PROPERTIES TIMEOUT 60)

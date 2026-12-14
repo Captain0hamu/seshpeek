@@ -30,3 +30,25 @@ local guard であり、macOS / Chrome / Keychain の動作証明ではありま
 診断 workflow は source 側の独立した `diagnose/mac-chrome-probe` branch で、
 既存 `.github/workflows/ci.yml` のみを一時的に置換します。
 `contents: read` のみ、publish job / release pin / version / installer の変更はありません。
+
+## 明示した private Keychain fixture
+
+別の `tests/test_darwin_keychain_fixture.c` は、専用 temporary directory の
+`synthetic-fixture.keychain` を通常の公開 API で作成し、合成 generic-password
+item を add / read / delete して private keychain 自体を削除します。
+Chrome の service/account 名、実 browser key、製品の key provider は使いません。
+認可 UI は要求せず、認可不能は失敗のまま記録します。ACL は変更しません。
+既存 default keychain と search list は取得・比較だけで、変更・復元しません。
+Apple Security の `StorageManager::shouldAddToSearchList` は private keychain の
+作成を search list 変更から除外しています。この前提も実行時に比較検証します。
+
+```sh
+cmake -S cmake/darwin-keychain-fixture -B "$RUNNER_TEMP/keychain-build"
+cmake --build "$RUNNER_TEMP/keychain-build"
+ctest --test-dir "$RUNNER_TEMP/keychain-build" --output-on-failure --verbose
+```
+
+この CMake target は C17 で Security / CoreFoundation framework に link します。
+Darwin 製品 CTests にも登録しますが、browser-key 認可の証拠へ読み替えません。
+Private file-keychain の公開 lifecycle API は deprecated のため、この合成 fixture
+target に限って deprecated warning を抑制し、他の warnings は error にします。

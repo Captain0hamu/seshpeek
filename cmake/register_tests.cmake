@@ -108,6 +108,8 @@ bs_verification_python(session-json test_session_model.py $<TARGET_FILE:test-ses
 bs_verification_python(tui test_tui.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
 set_tests_properties(tui PROPERTIES TIMEOUT 90)
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+  add_subdirectory("${_bs_verification}/cmake/darwin-keychain-fixture"
+    "${CMAKE_BINARY_DIR}/darwin-keychain-fixture")
   add_executable(test-darwin-metadata "${_bs_verification}/tests/test_darwin_metadata.c"
     "${_bs_source}/src/platform_darwin_metadata.c")
   add_executable(test-unavailable "${_bs_verification}/tests/test_unavailable.c"
