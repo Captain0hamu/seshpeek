@@ -59,13 +59,24 @@ test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$plist")" = com.
 file "$binary"
 shasum -a 256 "$binary"
 codesign --display --verbose=4 "$app"
-codesign --verify --deep --strict --verbose=2 "$app"
+verification_status=0
+if codesign --verify --deep --strict --verbose=2 "$app"; then
+    echo 'strict_signature_verification=accepted'
+else
+    verification_status=$?
+    printf 'strict_signature_verification=not_accepted status=%s\n' "$verification_status"
+fi
 # Read-only policy assessment; neither changes trust nor approves an application.
+# Collect it independently even if strict resource verification failed.
 if spctl --assess --type execute --verbose=4 "$app"; then
     echo 'gatekeeper_assessment=accepted'
 else
     status=$?
     printf 'gatekeeper_assessment=not_accepted status=%s\n' "$status"
     exit "$status"
+fi
+if [ "$verification_status" -ne 0 ]; then
+    echo 'BLOCKER: strict signature verification failed; no app changes were attempted.'
+    exit "$verification_status"
 fi
 echo 'PASS: native SDK/Security symbols and installed actual Chrome identity/signature/trust metadata only.'
