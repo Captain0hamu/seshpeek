@@ -33,6 +33,7 @@ static const bs_optdef options[] = {
     {"relaunch", 0, false, NULL, "Copy profile and launch headless browser for extraction"},
     {"json", 0, false, NULL, "Alias for --format json"},
     {"color", 0, true, "auto always never", "Color human output (default: auto)"},
+    {"details", 'd', false, NULL, "Show all fields and metadata in human output"},
     {"pick", 0, false, NULL, "Explicit metadata-only TTY profile/tab picker"},
     {"name", 0, true, NULL, "Filter cookies by exact name; retain all matching scopes"},
     {"output", 0, true, NULL, "Write a new output file"},
@@ -300,16 +301,29 @@ int bs_complete_words(int argc, char **argv, FILE *out, bs_error *e)
     const char *current = argc ? argv[argc - 1] : "";
     const bs_optdef *pending = NULL;
     command_state state = ROOT;
+    bool have_command = false;
+    bool end_options = false;
+    bool separator = false;
     for (int i = 0; i + 1 < argc; ++i) {
         const char *word = argv[i];
         if (pending) {
             pending = NULL;
             continue;
         }
-        /* Stop even positional completion after the end-of-options delimiter. */
-        if (strcmp(word, "--") == 0)
-            return 0;
-        if (starts_with(word, "--")) {
+        if (!end_options && strcmp(word, "--") == 0) {
+            if (have_command && i + 2 < argc && bs_command_exists(argv[i + 1])) {
+                word = argv[++i];
+                state = ROOT;
+                for (size_t j = 0; j < sizeof(commands) / sizeof(commands[0]); ++j)
+                    if (commands[j].parent == ROOT && !strcmp(commands[j].name, word))
+                        state = commands[j].next;
+                have_command = true;
+                continue;
+            }
+            end_options = true;
+            continue;
+        }
+        if (!end_options && starts_with(word, "--")) {
             const char *equal = strchr(word + 2, '=');
             size_t length = equal ? (size_t)(equal - word - 2) : strlen(word + 2);
             const bs_optdef *opt = long_option(word + 2, length);
@@ -317,7 +331,7 @@ int bs_complete_words(int argc, char **argv, FILE *out, bs_error *e)
                 pending = opt;
             continue;
         }
-        if (word[0] == '-' && word[1]) {
+        if (!end_options && word[0] == '-' && word[1]) {
             for (size_t j = 1; word[j]; ++j) {
                 const bs_optdef *opt = short_option(word[j]);
                 if (!opt)
@@ -330,11 +344,50 @@ int bs_complete_words(int argc, char **argv, FILE *out, bs_error *e)
             }
             continue;
         }
+        if (end_options)
+            continue;
+        if (state == ROOT && !have_command) {
+            for (size_t j = 0; j < sizeof(commands) / sizeof(commands[0]); ++j)
+                if (commands[j].parent == ROOT && !strcmp(commands[j].name, word)) {
+                    state = commands[j].next;
+                    have_command = true;
+                    break;
+                }
+            continue;
+        }
+        if (bs_command_exists(word) && (state == OTHER || state == ROOT)) {
+            state = ROOT;
+            for (size_t j = 0; j < sizeof(commands) / sizeof(commands[0]); ++j)
+                if (commands[j].parent == ROOT && !strcmp(commands[j].name, word)) {
+                    state = commands[j].next;
+                    break;
+                }
+            have_command = true;
+            separator = false;
+            continue;
+        }
         command_state next = OTHER;
         for (size_t j = 0; j < sizeof(commands) / sizeof(commands[0]); ++j)
             if (commands[j].parent == state && strcmp(commands[j].name, word) == 0)
                 next = commands[j].next;
         state = next;
+        have_command = true;
+    }
+    if (end_options) {
+        if (have_command && state == OTHER && current[0] != '-') {
+            for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i)
+                if (commands[i].parent == ROOT && starts_with(commands[i].name, current))
+                    (void)fprintf(out, "%s\n", commands[i].name);
+        }
+        return output_status(out, e);
+    }
+    if (separator && state == ROOT) {
+        if (current[0] != '-') {
+            for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i)
+                if (commands[i].parent == ROOT && starts_with(commands[i].name, current))
+                    (void)fprintf(out, "%s\n", commands[i].name);
+        }
+        return output_status(out, e);
     }
     if (pending) {
         if (state != TUI || tui_option(pending))
@@ -378,6 +431,11 @@ int bs_complete_words(int argc, char **argv, FILE *out, bs_error *e)
     for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i)
         if (commands[i].parent == state && starts_with(commands[i].name, current))
             (void)fprintf(out, "%s\n", commands[i].name);
+    if (state == OTHER && current[0] != '-') {
+        for (size_t i = 0; i < sizeof(commands) / sizeof(commands[0]); ++i)
+            if (commands[i].parent == ROOT && starts_with(commands[i].name, current))
+                (void)fprintf(out, "%s\n", commands[i].name);
+    }
     if (state == COMPLETION)
         choices(out, "bash zsh fish", current, "", 0);
     if (state == LAUNCH) {

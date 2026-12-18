@@ -120,6 +120,16 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
     }
     fprintf(f, BS_APP_NAME " " BSESS_VERSION " - scoped browser session inspection\n\n");
     help_usage(f, cmd, color);
+    if (!cmd) {
+        help_syntax(f,
+                    "\nMultiple commands:\n"
+                    "  " BS_APP_NAME " tabs urls\n"
+                    "  " BS_APP_NAME " tabs -- urls --json\n"
+                    "  " BS_APP_NAME " help tabs urls\n"
+                    "Global options before/after commands apply to every command; local\n"
+                    "options bind to their command. Use -- between commands when needed.\n",
+                    color);
+    }
     if (!cmd || !strcmp(cmd, "browser"))
         help_syntax(f,
                     "\nBrowser:\n"
@@ -140,6 +150,7 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
           "session extracts auth/CSRF candidates, not proof of login or a lifetime filter.\n"
           "cookies extracts all records within one URL/context; --name is exact.\n"
           "Values are secrets; use --redact to hide them. No authenticated requests.\n"
+          "Human output shows essential fields; add --details (-d) for all fields/metadata.\n"
           "all is limited to the selected URL/context and supported source.\n"
           "Offline refs require tabs from the same profile/context/snapshot within 5 minutes.\n"
           "Saved state may be stale; memory-only/private data may be absent.\n\n",
@@ -156,7 +167,14 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
         else if (!strcmp(cmd, "tabs") || !strcmp(cmd, "urls"))
             fprintf(f,
                     "Example: " BS_APP_NAME
-                    " %s\nMetadata only; --tab selects one tab for urls.\n\n",
+                    " %s\nMetadata only; --tab selects one tab for urls.\n"
+                    "Add --details for IDs/generation/source metadata.\n\n",
+                    cmd);
+        else if (!strcmp(cmd, "storage") || !strcmp(cmd, "sessions") ||
+                 !strcmp(cmd, "passwords") || !strcmp(cmd, "artifacts"))
+            fprintf(f,
+                    "Example: " BS_APP_NAME " %s\n"
+                    "Human output is concise; add --details for all record metadata.\n\n",
                     cmd);
     } else {
         help_syntax(f, "\nCommands:\n", color);
@@ -172,7 +190,7 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
         help_row(f, "completion SHELL", 20, "Generate shell completion", color);
         help_row(f, "tui", 20, "Open the TUI (or run " BS_TUI_NAME ")", color);
         fputs("Also: profiles (metadata), doctor (requires -b), extract (legacy).\n"
-              "Useful options: --profile ID_OR_PATH, --json, --redact, --color auto|always|never.\n"
+              "Useful options: --profile ID_OR_PATH, --json, --redact, --details, --color auto|always|never.\n"
               "Compatibility: bsess and BSESS_* remain supported; runtime namespace is unchanged.\n"
               "Use " BS_APP_NAME " help COMMAND for options.\n",
               f);
@@ -210,193 +228,6 @@ static bool enum_ok(const char *s, const char *a, const char *b, const char *c)
 {
     return s && (!strcmp(s, a) || (b && !strcmp(s, b)) || (c && !strcmp(s, c)));
 }
-static bool parse(int argc, char **argv, bs_options *o, int *pos, bs_error *e)
-{
-    size_t n;
-    const bs_optdef *d = bs_option_registry(&n);
-    struct option *opts = calloc(n + 1, sizeof *opts);
-    char shorts[128] = "-";
-    if (!opts) {
-        bs_fail(e, BS_IO, "Out of memory");
-        return false;
-    }
-    size_t k = 1;
-    for (size_t i = 0; i < n; i++) {
-        opts[i] = (struct option){d[i].name, d[i].argument ? required_argument : no_argument, NULL,
-                                  d[i].short_name ? d[i].short_name : (int)(1000 + i)};
-        if (d[i].short_name) {
-            shorts[k++] = (char)d[i].short_name;
-            if (d[i].argument)
-                shorts[k++] = ':';
-        }
-    }
-    shorts[k] = 0;
-    opterr = 0;
-    int c, count = 0;
-    char **positionals = calloc((size_t)argc, sizeof *positionals);
-    bool *seen = calloc(n, sizeof *seen);
-    bool format_seen = false;
-    if (!positionals || !seen) {
-        free(opts);
-        free(positionals);
-        free(seen);
-        bs_fail(e, BS_IO, "Out of memory");
-        return false;
-    }
-    while ((c = getopt_long(argc, argv, shorts, opts, NULL)) != -1) {
-        if (c == 1) {
-            positionals[count++] = optarg;
-            continue;
-        }
-        const char *name = NULL;
-        for (size_t i = 0; i < n; i++)
-            if (c == opts[i].val) {
-                name = d[i].name;
-                if (seen[i] && d[i].argument) {
-                    bs_fail(e, BS_USAGE, "Repeated --%s; select it only once", name);
-                    goto parse_fail;
-                }
-                seen[i] = true;
-                break;
-            }
-        if (!name) {
-            bs_fail(e, BS_USAGE, "Unknown option or missing option argument; use --help");
-            goto parse_fail;
-        }
-        if (!strcmp(name, "format") || !strcmp(name, "json")) {
-            const char *format = !strcmp(name, "json") ? "json" : optarg;
-            if (format_seen && strcmp(o->format, format)) {
-                bs_fail(e, BS_USAGE, "Conflicting formats; use --json or --format FORMAT");
-                goto parse_fail;
-            }
-            o->format = format;
-            format_seen = true;
-            continue;
-        }
-#define VAL(N, F)                                                                                  \
-    if (!strcmp(name, N))                                                                          \
-    o->F = optarg
-#define FLAG(N, F)                                                                                 \
-    if (!strcmp(name, N))                                                                          \
-    o->F = true
-        VAL("browser", browser);
-        else VAL("profile", profile);
-        else VAL("tab", tab);
-        else VAL("url", url);
-        else VAL("context", context);
-        else VAL("top-level-site", top_level_site);
-        else VAL("instance", instance);
-        else VAL("backend", backend);
-        else VAL("color", color);
-        else VAL("name", name);
-        else VAL("output", output);
-        else VAL("binary", binary);
-        else VAL("patterns", patterns);
-        else VAL("key-store", key_store);
-        else VAL("diff", diff);
-        else FLAG("fetch", fetch);
-        else FLAG("all", all);
-        else FLAG("cookie", cookies);
-        else FLAG("session", session);
-        else FLAG("redact", redact);
-        else FLAG("headless", headless);
-        else FLAG("temporary", temporary);
-        else FLAG("pick", pick);
-        else FLAG("include-expired", include_expired);
-        else FLAG("verify", verify);
-        else FLAG("relaunch", relaunch);
-        else FLAG("help", help);
-        else if (!strcmp(name, "version"))
-        {
-            puts(BS_APP_NAME " " BSESS_VERSION);
-            free(opts);
-            free(positionals);
-            free(seen);
-            *pos = -1;
-            return true;
-        }
-        else if (!strcmp(name, "min-score"))
-        {
-            char *end;
-            errno = 0;
-            double x = strtod(optarg, &end);
-            if (errno || !*optarg || *end || !(x >= 0.0 && x <= 100.0)) {
-                bs_fail(e, BS_USAGE, "min-score must be between 0 and 100");
-                goto parse_fail;
-            }
-            o->min_score = x;
-            o->min_score_set = true;
-        }
-        else if (!strcmp(name, "timeout-ms"))
-        {
-            char *end;
-            errno = 0;
-            long x = strtol(optarg, &end, 10);
-            if (errno || !*optarg || *end || x < 1 || x > 120000) {
-                bs_fail(e, BS_USAGE, "timeout-ms must be between 1 and 120000");
-                goto parse_fail;
-            }
-            o->timeout_ms = x;
-        }
-#undef VAL
-#undef FLAG
-    }
-    while (optind < argc)
-        positionals[count++] = argv[optind++];
-    *pos = argc - count;
-    for (int i = 0; i < count; i++)
-        argv[*pos + i] = positionals[i];
-    free(positionals);
-    free(seen);
-    free(opts);
-    if (o->browser && !enum_ok(o->browser, "firefox", "chrome", NULL))
-        bs_fail(e, BS_USAGE, "Unknown browser");
-    else if (!enum_ok(o->backend, "auto", "offline", "live"))
-        bs_fail(e, BS_USAGE, "Unknown backend");
-    else if (!o->format || (strcmp(o->format, "text") && strcmp(o->format, "json") &&
-                            strcmp(o->format, "ndjson") && strcmp(o->format, "netscape") &&
-                            strcmp(o->format, "curl") && strcmp(o->format, "har") &&
-                            strcmp(o->format, "burp-json") && strcmp(o->format, "env")))
-        bs_fail(e, BS_USAGE, "Unknown format");
-    else if (!enum_ok(o->color, "auto", "always", "never"))
-        bs_fail(e, BS_USAGE, "Unknown color mode; use auto, always or never");
-#ifdef __APPLE__
-    else if (o->key_store && !enum_ok(o->key_store, "auto", "keychain", NULL))
-#else
-    else if (o->key_store && !enum_ok(o->key_store, "auto", "secret-service", "kwallet"))
-#endif
-        bs_fail(e, BS_USAGE, "Unknown key store");
-    else if (o->all && o->fetch)
-        bs_fail(e, BS_USAGE, "--all and --fetch are mutually exclusive");
-    else if (o->instance && !strcmp(o->backend, "offline"))
-        bs_fail(e, BS_USAGE, "--instance conflicts with --backend offline");
-    else if (o->diff && !*o->diff)
-        bs_fail(e, BS_USAGE, "--diff requires a baseline path");
-    else if (o->min_score_set && o->verify)
-        bs_fail(e, BS_USAGE, "--min-score and --verify cannot be combined");
-    else if (o->relaunch && !strcmp(o->backend, "offline"))
-        bs_fail(e, BS_USAGE, "--relaunch conflicts with --backend offline");
-    else if (o->relaunch && o->instance)
-        bs_fail(e, BS_USAGE, "--relaunch conflicts with --instance");
-    if (o->url) {
-        bs_url u;
-        if (!bs_url_parse(o->url, &u, e))
-            return false;
-        bs_url_free(&u);
-    }
-    if (o->top_level_site) {
-        bs_url u;
-        if (!bs_url_parse(o->top_level_site, &u, e))
-            return false;
-        bs_url_free(&u);
-    }
-    return !e->code;
-parse_fail:
-    free(positionals);
-    free(seen);
-    free(opts);
-    return false;
-}
 static void redact_tree(json_t *v)
 {
     if (json_is_array(v)) {
@@ -417,7 +248,11 @@ static void redact_tree(json_t *v)
             !strcmp(key, "profile_path") || !strcmp(key, "path") ||
             !strcmp(key, "origin_attributes") || !strcmp(key, "top_level_site") ||
             !strcmp(key, "partition") || !strcmp(key, "endpoint") ||
-            !strcmp(key, "webSocketUrl") || !strcmp(key, "credential");
+            !strcmp(key, "webSocketUrl") || !strcmp(key, "credential") ||
+            !strcmp(key, "username") || !strcmp(key, "realm") ||
+            !strcmp(key, "_encrypted_hex") || !strcmp(key, "token") ||
+            !strcmp(key, "authorization") || !strcmp(key, "encrypted_value") ||
+            !strcmp(key, "password_value");
         const char *s = json_string_value(a);
         if ((private_field || (s && (s[0] == '/' || strstr(s, "://")))) && !json_is_null(a))
             json_object_set_new(v, key, json_string("[redacted]"));
@@ -484,9 +319,7 @@ static bool emit(json_t *data, const bs_options *o, bs_error *e)
         return false;
     }
     if (!strcmp(o->format, "text")) {
-        if (o->command && (!strcmp(o->command, "profiles") || !strcmp(o->command, "tabs") ||
-                           !strcmp(o->command, "urls") || !strcmp(o->command, "session") ||
-                           !strcmp(o->command, "cookies")))
+        if (o->command && (bs_command_exists(o->command) || !strcmp(o->command, "extract")))
             bs_ux_render(f, data, o);
         else
             text_render(f, data, 0);
@@ -639,140 +472,73 @@ static bool live_backend(const bs_options *o)
     return !strcmp(o->backend, "live") || (!strcmp(o->backend, "auto") && o->instance) ||
            o->relaunch;
 }
-int main(int argc, char **argv)
+static int execute_command(bs_options o, const char *cmd, bool explicit_command, int argc,
+                           char **argv, bs_error *err)
 {
-    const char *entry = argc > 0 && argv[0] ? strrchr(argv[0], '/') : NULL;
-    entry = entry ? entry + 1 : argc > 0 && argv[0] ? argv[0] : BS_APP_NAME;
-    bool tui_entry = BS_TUI_NAME[0] && !strcmp(entry, BS_TUI_NAME);
-    char **entry_arguments = NULL;
-    signal(SIGPIPE, SIG_IGN);
-    if (curl_global_init(CURL_GLOBAL_DEFAULT)) {
-        fputs(BS_APP_NAME ": curl initialization failed\n", stderr);
-        return BS_IO;
-    }
-    bs_error e = {0};
-    bs_options o = {.backend = "auto", .format = "text", .color = "auto", .timeout_ms = 10000};
+    (void)explicit_command;
+    int pos = 0, rc = 0;
     json_t *result = NULL, *tabs = NULL, *cookies = NULL, *source = NULL, *bundles = NULL;
     char *profile = NULL, *selected_url = NULL, *selected_context = NULL;
     char *browser = NULL, *selected_tab = NULL;
     bs_tab_metadata selected_binding = {0};
     double start = bs_now(), profile_ms = 0, tabs_ms = 0, cookies_ms = 0, classify_ms = 0;
-    int pos = 0, rc = 0;
-    if (argc == 1 && !tui_entry) {
-        help_usage(stdout, NULL, bs_ux_color(&o, STDOUT_FILENO));
-        goto done;
-    }
-    if (argc > 1 && !strcmp(argv[1], "__complete")) {
-        if (tui_entry) {
-            int words = argc > 2 ? argc - 1 : 2;
-            entry_arguments = calloc((size_t)words + 1, sizeof *entry_arguments);
-            if (!entry_arguments) {
-                bs_fail(&e, BS_IO, "Cannot allocate TUI completion context");
-                goto error;
-            }
-            entry_arguments[0] = "tui";
-            if (argc > 2)
-                for (int i = 2; i < argc; ++i)
-                    entry_arguments[i - 1] = argv[i];
-            else
-                entry_arguments[1] = "";
-            rc = bs_complete_words(words, entry_arguments, stdout, &e);
-        } else
-            rc = bs_complete_words(argc - 2, argv + 2, stdout, &e);
-        goto done;
-    }
-    if (tui_entry && (argc < 2 || strcmp(argv[1], "completion"))) {
-        entry_arguments = calloc((size_t)argc + 2, sizeof *entry_arguments);
-        if (!entry_arguments) {
-            bs_fail(&e, BS_IO, "Cannot allocate TUI entry arguments");
-            goto error;
-        }
-        entry_arguments[0] = argv[0];
-        entry_arguments[1] = "tui";
-        for (int i = 1; i < argc; ++i)
-            entry_arguments[i + 1] = argv[i];
-        argv = entry_arguments;
-        ++argc;
-    }
-    if (!parse(argc, argv, &o, &pos, &e))
-        goto error;
-    if (pos < 0)
-        goto done;
-    bool explicit_command = pos < argc;
-    const char *cmd = explicit_command ? argv[pos++] : "extract";
-    if (!strcmp(cmd, "help")) {
-        if (pos + 1 < argc || (pos < argc && !bs_command_exists(argv[pos]))) {
-            bs_fail(&e, BS_USAGE, "Unknown help command; try " BS_APP_NAME " help session");
-            goto error;
-        }
-        help(stdout, pos < argc ? argv[pos] : NULL, &o);
-        goto done;
-    }
-    if (o.help) {
-        if (!bs_command_exists(cmd)) {
-            bs_fail(&e, BS_USAGE, "Unknown command; try " BS_APP_NAME " help");
-            goto error;
-        }
-        help(stdout, explicit_command ? cmd : NULL, &o);
-        goto done;
-    }
     o.command = cmd;
     if (!strcmp(cmd, "tui")) {
         if (pos != argc) {
-            bs_fail(&e, BS_USAGE, "tui accepts scope options, not positional arguments");
+            bs_fail(err, BS_USAGE, "tui accepts scope options, not positional arguments");
             goto error;
         }
-        rc = bs_tui_run(&o, &e);
-        if (e.code)
+        rc = bs_tui_run(&o, err);
+        if (err->code)
             goto error;
         goto done;
     }
     if (!strcmp(cmd, "completion")) {
         if (pos + 1 != argc) {
-            bs_fail(&e, BS_USAGE, "completion requires bash, zsh or fish");
+            bs_fail(err, BS_USAGE, "completion requires bash, zsh or fish");
             goto error;
         }
-        rc = bs_completion(argv[pos], stdout, &e);
-        if (e.code)
+        rc = bs_completion(argv[pos], stdout, err);
+        if (err->code)
             goto error;
         goto done;
     }
 #ifdef __APPLE__
     /* Reject unavailable capabilities before profile, manifest, or runtime IO. */
     if (!strcmp(cmd, "browser") || o.instance || !strcmp(o.backend, "live") || o.relaunch) {
-        bs_fail(&e, BS_UNSUPPORTED,
+        bs_fail(err, BS_UNSUPPORTED,
                 "Managed live is not implemented on experimental Darwin; use Firefox or Chrome offline");
         goto error;
     }
 #endif
     if (!strcmp(cmd, "browser")) {
         if (pos >= argc) {
-            bs_fail(&e, BS_USAGE, "browser requires launch or stop");
+            bs_fail(err, BS_USAGE, "browser requires launch or stop");
             goto error;
         }
         const char *action = argv[pos++];
         if (!strcmp(action, "launch")) {
             if (pos < argc) {
                 if (o.browser && strcmp(o.browser, argv[pos])) {
-                    bs_fail(&e, BS_USAGE, "Conflicting browser selections");
+                    bs_fail(err, BS_USAGE, "Conflicting browser selections");
                     goto error;
                 }
                 o.browser = argv[pos++];
             }
             if (!o.browser || !enum_ok(o.browser, "firefox", "chrome", NULL) || pos != argc) {
-                bs_fail(&e, BS_USAGE, "browser launch requires firefox or chrome");
+                bs_fail(err, BS_USAGE, "browser launch requires firefox or chrome");
                 goto error;
             }
-            result = bs_browser_launch(&o, &e);
+            result = bs_browser_launch(&o, err);
         } else if (!strcmp(action, "stop") && pos == argc)
-            result = bs_browser_stop(&o, &e);
+            result = bs_browser_stop(&o, err);
         else {
-            bs_fail(&e, BS_USAGE, "Unknown browser action or extra argument");
+            bs_fail(err, BS_USAGE, "Unknown browser action or extra argument");
             goto error;
         }
         if (!result)
             goto error;
-        if (!emit(result, &o, &e)) {
+        if (!emit(result, &o, err)) {
             if (!strcmp(action, "launch")) {
                 bs_options cleanup = o;
                 cleanup.instance = bs_str(result, "instance");
@@ -803,16 +569,16 @@ int main(int argc, char **argv)
             if (pos != argc || o.url || o.profile || o.instance || o.tab || o.pick ||
                 o.name || o.browser || o.context || o.top_level_site || o.fetch || o.all ||
                 o.cookies || o.session) {
-                bs_fail(&e, BS_USAGE,
+                bs_fail(err, BS_USAGE,
                         "artifacts scans known local user paths and accepts no URL/profile/tab/browser scope");
                 goto error;
             }
             if (o.verify || o.relaunch || !strcmp(o.backend, "live")) {
-                bs_fail(&e, BS_USAGE,
+                bs_fail(err, BS_USAGE,
                         "--verify/--relaunch/--backend live are not valid for artifacts");
                 goto error;
             }
-            json_t *artifacts = bs_artifacts_scan(&o, &source, &e);
+            json_t *artifacts = bs_artifacts_scan(&o, &source, err);
             if (!artifacts)
                 goto error;
             result = json_pack(
@@ -821,7 +587,7 @@ int main(int argc, char **argv)
                 "candidate-only; server acceptance not tested", "artifacts", artifacts);
             json_decref(artifacts);
             if (!result) {
-                bs_fail(&e, BS_IO, "Out of memory");
+                bs_fail(err, BS_IO, "Out of memory");
                 goto error;
             }
             json_object_set_new(result, "source", source ? source : json_null());
@@ -832,12 +598,12 @@ int main(int argc, char **argv)
             json_array_append_new(limits, json_string(
                 "Artifact candidates are not proven valid; verify with the relevant service."));
             json_object_set_new(result, "limitations", limits);
-            if (o.diff && !bs_apply_diff(result, o.diff, &e)) {
+            if (o.diff && !bs_apply_diff(result, o.diff, err)) {
                 json_decref(result);
                 result = NULL;
                 goto error;
             }
-            if (!emit(result, &o, &e))
+            if (!emit(result, &o, err))
                 goto error;
             goto done;
         }
@@ -845,42 +611,42 @@ int main(int argc, char **argv)
         bool sessions_cmd = !strcmp(cmd, "sessions");
         bool passwords_cmd = !strcmp(cmd, "passwords");
         if (o.verify || o.min_score_set || o.relaunch) {
-            bs_fail(&e, BS_USAGE,
+            bs_fail(err, BS_USAGE,
                     "--verify/--min-score/--relaunch are not valid for this command");
             goto error;
         }
         if (o.name || o.fetch || o.all || o.cookies || o.session || o.pick ||
             o.top_level_site) {
-            bs_fail(&e, BS_USAGE, "This option is not valid for the selected command");
+            bs_fail(err, BS_USAGE, "This option is not valid for the selected command");
             goto error;
         }
         if (o.tab && !storage_cmd) {
-            bs_fail(&e, BS_USAGE, "--tab is only valid for live storage");
+            bs_fail(err, BS_USAGE, "--tab is only valid for live storage");
             goto error;
         }
         if (sessions_cmd) {
             if (pos != argc || o.url || o.tab || o.pick) {
-                bs_fail(&e, BS_USAGE, "sessions accepts scope/profile options, not a URL or tab");
+                bs_fail(err, BS_USAGE, "sessions accepts scope/profile options, not a URL or tab");
                 goto error;
             }
         } else if (pos < argc) {
             if (pos + 1 != argc || o.url) {
-                bs_fail(&e, BS_USAGE, "Unexpected or duplicate URL; provide at most one URL");
+                bs_fail(err, BS_USAGE, "Unexpected or duplicate URL; provide at most one URL");
                 goto error;
             }
             o.url = argv[pos++];
             bs_url parsed;
-            if (!bs_url_parse(o.url, &parsed, &e))
+            if (!bs_url_parse(o.url, &parsed, err))
                 goto error;
             bs_url_free(&parsed);
         }
         if (pos != argc) {
-            bs_fail(&e, BS_USAGE, "Unexpected positional argument");
+            bs_fail(err, BS_USAGE, "Unexpected positional argument");
             goto error;
         }
         if (!o.browser) {
             if (o.instance) {
-                browser = bs_instance_browser(&o, &e);
+                browser = bs_instance_browser(&o, err);
                 if (!browser)
                     goto error;
                 o.browser = browser;
@@ -894,35 +660,35 @@ int main(int argc, char **argv)
                  * requires an explicit browser because profile layouts differ. */
                 o.browser = "firefox";
             } else {
-                bs_fail(&e, BS_USAGE, "--browser is required");
+                bs_fail(err, BS_USAGE, "--browser is required");
                 goto error;
             }
         }
         bool live = live_backend(&o);
         if (live && !storage_cmd) {
-            bs_fail(&e, BS_UNSUPPORTED,
+            bs_fail(err, BS_UNSUPPORTED,
                     "This command reads persisted data only and does not support live backend");
             goto error;
         }
         if (o.tab && !live) {
-            bs_fail(&e, BS_USAGE, "--tab requires a live managed instance for storage");
+            bs_fail(err, BS_USAGE, "--tab requires a live managed instance for storage");
             goto error;
         }
         if (!live && !strcmp(o.browser, "chrome")) {
-            profile = bs_chrome_profile(o.profile, &e);
+            profile = bs_chrome_profile(o.profile, err);
             if (!profile)
                 goto error;
             o.profile = profile;
         } else if (!live) {
-            profile = o.profile ? bs_ff_profile(o.profile, &e) : bs_ff_default_profile(&e);
+            profile = o.profile ? bs_ff_profile(o.profile, err) : bs_ff_default_profile(err);
             if (!profile) {
-                if (!o.profile && e.code == BS_USAGE) {
-                    memset(&e, 0, sizeof e);
-                    json_t *profiles = bs_ff_profiles(&e);
-                    char *selection = profiles ? bs_ux_pick(profiles, true, &e) : NULL;
+                if (!o.profile && err->code == BS_USAGE) {
+                    memset(err, 0, sizeof *err);
+                    json_t *profiles = bs_ff_profiles(err);
+                    char *selection = profiles ? bs_ux_pick(profiles, true, err) : NULL;
                     json_decref(profiles);
                     if (selection) {
-                        profile = bs_ff_profile(selection, &e);
+                        profile = bs_ff_profile(selection, err);
                         free(selection);
                     }
                 }
@@ -933,13 +699,13 @@ int main(int argc, char **argv)
         }
         json_t *records = NULL;
         if (sessions_cmd)
-            records = bs_sessions_list(o.browser, profile, &source, &e);
+            records = bs_sessions_list(o.browser, profile, &source, err);
         else if (passwords_cmd)
-            records = bs_passwords_extract(o.browser, profile, &o, o.url, &source, &e);
+            records = bs_passwords_extract(o.browser, profile, &o, o.url, &source, err);
         else if (live)
-            records = bs_live_storage(&o, o.url, &source, &e);
+            records = bs_live_storage(&o, o.url, &source, err);
         else
-            records = bs_storage_extract(o.browser, profile, &o, o.url, &source, &e);
+            records = bs_storage_extract(o.browser, profile, &o, o.url, &source, err);
         if (!records)
             goto error;
         const char *key = storage_cmd ? "storage" : sessions_cmd ? "sessions" : "passwords";
@@ -955,7 +721,7 @@ int main(int argc, char **argv)
             (int)json_array_size(records), "validation", validation, key, records);
         json_decref(records);
         if (!result) {
-            bs_fail(&e, BS_IO, "Out of memory");
+            bs_fail(err, BS_IO, "Out of memory");
             goto error;
         }
         if (o.url && storage_cmd)
@@ -970,12 +736,12 @@ int main(int argc, char **argv)
                              : "Persisted data only; live memory-only state and server acceptance "
                                "are not validated."));
         json_object_set_new(result, "limitations", limits);
-        if (o.diff && !bs_apply_diff(result, o.diff, &e)) {
+        if (o.diff && !bs_apply_diff(result, o.diff, err)) {
             json_decref(result);
             result = NULL;
             goto error;
         }
-        if (!emit(result, &o, &e))
+        if (!emit(result, &o, err))
             goto error;
         goto done;
     }
@@ -985,39 +751,39 @@ int main(int argc, char **argv)
     if (preset && pos < argc && pos + 1 == argc && !o.url) {
         o.url = argv[pos++];
         bs_url parsed;
-        if (!bs_url_parse(o.url, &parsed, &e))
+        if (!bs_url_parse(o.url, &parsed, err))
             goto error;
         bs_url_free(&parsed);
     }
     if (pos != argc) {
-        bs_fail(&e, BS_USAGE,
+        bs_fail(err, BS_USAGE,
                 "Unexpected or duplicate URL; try " BS_APP_NAME " session https://example.test/");
         goto error;
     }
     if (!bs_command_exists(cmd)) {
-        bs_fail(&e, BS_USAGE,
+        bs_fail(err, BS_USAGE,
                 "Unknown command; try " BS_APP_NAME " tabs or " BS_APP_NAME " help session");
         goto error;
     }
     if (o.verify && strcmp(cmd, "cookies") && strcmp(cmd, "extract")) {
-        bs_fail(&e, BS_USAGE, "--verify is only valid for cookies/extract");
+        bs_fail(err, BS_USAGE, "--verify is only valid for cookies/extract");
         goto error;
     }
     if (o.min_score_set && strcmp(cmd, "artifacts")) {
-        bs_fail(&e, BS_USAGE, "--min-score is only valid for artifacts");
+        bs_fail(err, BS_USAGE, "--min-score is only valid for artifacts");
         goto error;
     }
     if (o.diff && strcmp(cmd, "cookies") && strcmp(cmd, "session") && strcmp(cmd, "extract")) {
-        bs_fail(&e, BS_USAGE, "--diff is only valid for cookies/session/extract and new extraction commands");
+        bs_fail(err, BS_USAGE, "--diff is only valid for cookies/session/extract and new extraction commands");
         goto error;
     }
     if (o.relaunch && strcmp(cmd, "cookies") && strcmp(cmd, "session") && strcmp(cmd, "extract")) {
-        bs_fail(&e, BS_USAGE, "--relaunch is only valid for live cookie/session extraction");
+        bs_fail(err, BS_USAGE, "--relaunch is only valid for live cookie/session extraction");
         goto error;
     }
     if (preset) {
         if (o.fetch || o.all || o.cookies || o.session) {
-            bs_fail(&e, BS_USAGE,
+            bs_fail(err, BS_USAGE,
                     "Do not mix session/cookies with -f/-a/-c/-s; use legacy extract instead");
             goto error;
         }
@@ -1026,30 +792,30 @@ int main(int argc, char **argv)
         o.all = !o.fetch;
         o.cookies = o.all;
         if (!o.url && !o.tab && !o.pick) {
-            bs_fail(&e, BS_USAGE,
+            bs_fail(err, BS_USAGE,
                     "Target required; try " BS_APP_NAME
                     " session https://example.test/ or session --pick");
             goto error;
         }
     }
     if (o.name && strcmp(cmd, "cookies")) {
-        bs_fail(&e, BS_USAGE,
+        bs_fail(err, BS_USAGE,
                 "--name is only valid for cookies; try " BS_APP_NAME
                 " cookies URL --name sessionid");
         goto error;
     }
     if (o.pick && (!preset || o.url || o.tab)) {
-        bs_fail(&e, BS_USAGE, "--pick requires session/cookies without a URL or --tab");
+        bs_fail(err, BS_USAGE, "--pick requires session/cookies without a URL or --tab");
         goto error;
     }
     if (o.pick && (!isatty(STDIN_FILENO) || !isatty(STDERR_FILENO))) {
-        bs_fail(&e, BS_USAGE,
+        bs_fail(err, BS_USAGE,
                 "--pick requires TTY stdin and stderr; use --url URL or --tab REF in scripts");
         goto error;
     }
     if (simple && !o.browser) {
         if (o.instance) {
-            browser = bs_instance_browser(&o, &e);
+            browser = bs_instance_browser(&o, err);
             if (!browser)
                 goto error;
             o.browser = browser;
@@ -1057,19 +823,19 @@ int main(int argc, char **argv)
             o.browser = "firefox";
     }
     if (!o.browser) {
-        bs_fail(&e, BS_USAGE, "--browser is required");
+        bs_fail(err, BS_USAGE, "--browser is required");
         goto error;
     }
     bool live = live_backend(&o);
     if (!strcmp(cmd, "profiles")) {
         if (!strcmp(o.browser, "chrome") && !live) {
-            result = bs_chrome_profiles(&e);
+            result = bs_chrome_profiles(err);
             if (!result)
                 goto error;
             cache_ids("profiles", result);
             if (!strcmp(o.backend, "auto")) {
 #ifndef __APPLE__
-                json_t *managed = managed_profiles(&o, &e);
+                json_t *managed = managed_profiles(&o, err);
                 if (!managed)
                     goto error;
                 cache_ids("instances", managed);
@@ -1078,27 +844,27 @@ int main(int argc, char **argv)
 #endif
             }
         } else {
-            result = !live ? bs_ff_profiles(&e) : managed_profiles(&o, &e);
+            result = !live ? bs_ff_profiles(err) : managed_profiles(&o, err);
             if (result)
                 cache_ids(live ? "instances" : "profiles", result);
         }
         if (!result)
             goto error;
-        if (!emit(result, &o, &e))
+        if (!emit(result, &o, err))
             goto error;
         goto done;
     }
     if (strcmp(cmd, "tabs") && strcmp(cmd, "urls") && !preset && strcmp(cmd, "doctor") &&
         strcmp(cmd, "extract")) {
-        bs_fail(&e, BS_USAGE, "Unknown command");
+        bs_fail(err, BS_USAGE, "Unknown command");
         goto error;
     }
     if (!strcmp(cmd, "extract") && (!o.fetch && !o.all)) {
-        bs_fail(&e, BS_USAGE, "Extraction requires --fetch or --all");
+        bs_fail(err, BS_USAGE, "Extraction requires --fetch or --all");
         goto error;
     }
     if (!strcmp(cmd, "extract") && !o.tab && !o.url) {
-        bs_fail(&e, BS_USAGE, "Extraction requires --tab or --url");
+        bs_fail(err, BS_USAGE, "Extraction requires --tab or --url");
         goto error;
     }
     if (!o.cookies && !o.session)
@@ -1106,30 +872,29 @@ int main(int argc, char **argv)
     if (!live && !strcmp(o.browser, "chrome")) {
         if (!strcmp(cmd, "doctor")) {
             if (o.profile) {
-                profile = bs_chrome_profile(o.profile, &e);
+                profile = bs_chrome_profile(o.profile, err);
                 if (!profile)
                     goto error;
                 o.profile = profile;
             }
-            result = bs_chrome_offline_doctor(&o, &e);
+            result = bs_chrome_offline_doctor(&o, err);
             if (!result)
                 goto error;
-            o.redact = true;
-            if (!emit(result, &o, &e))
+            if (!emit(result, &o, err))
                 goto error;
             goto done;
         }
         if ((!preset && strcmp(cmd, "extract")) || o.tab || o.pick) {
-            bs_fail(&e, BS_UNSUPPORTED,
+            bs_fail(err, BS_UNSUPPORTED,
                     "Chrome offline requires an explicit --url; saved tabs are unsupported");
             goto error;
         }
-        profile = bs_chrome_profile(o.profile, &e);
+        profile = bs_chrome_profile(o.profile, err);
         if (!profile)
             goto error;
         o.profile = profile;
         if (o.context && strcmp(o.context, "default")) {
-            bs_fail(&e, BS_USAGE,
+            bs_fail(err, BS_USAGE,
                     "Chrome offline context is the explicitly selected profile (default)");
             goto error;
         }
@@ -1137,14 +902,14 @@ int main(int argc, char **argv)
     }
     double stage = bs_now();
     if (!live && !strcmp(o.browser, "firefox")) {
-        profile = simple && !o.profile ? bs_ff_default_profile(&e) : bs_ff_profile(o.profile, &e);
-        if (!profile && o.pick && !o.profile && e.code == BS_USAGE) {
-            memset(&e, 0, sizeof e);
-            json_t *profiles = bs_ff_profiles(&e);
-            char *selection = profiles ? bs_ux_pick(profiles, true, &e) : NULL;
+        profile = simple && !o.profile ? bs_ff_default_profile(err) : bs_ff_profile(o.profile, err);
+        if (!profile && o.pick && !o.profile && err->code == BS_USAGE) {
+            memset(err, 0, sizeof *err);
+            json_t *profiles = bs_ff_profiles(err);
+            char *selection = profiles ? bs_ux_pick(profiles, true, err) : NULL;
             json_decref(profiles);
             if (selection) {
-                profile = bs_ff_profile(selection, &e);
+                profile = bs_ff_profile(selection, err);
                 free(selection);
             }
         }
@@ -1153,17 +918,16 @@ int main(int argc, char **argv)
     }
     profile_ms = (bs_now() - stage) * 1000;
     if (!strcmp(cmd, "doctor")) {
-        result = live ? bs_live_doctor(&o, &e) : bs_ff_doctor(profile, &e);
+        result = live ? bs_live_doctor(&o, err) : bs_ff_doctor(profile, err);
         if (!result)
             goto error;
-        o.redact = true;
-        if (!emit(result, &o, &e))
+        if (!emit(result, &o, err))
             goto error;
         goto done;
     }
     stage = bs_now();
     if (!strcmp(cmd, "tabs") || !strcmp(cmd, "urls") || o.tab || o.pick) {
-        tabs = live ? bs_live_tabs(&o, &e) : bs_ff_tabs(profile, &e);
+        tabs = live ? bs_live_tabs(&o, err) : bs_ff_tabs(profile, err);
         if (!tabs)
             goto error;
         /* Scope metadata listings / aliases, but never hide a duplicate formal
@@ -1173,36 +937,36 @@ int main(int argc, char **argv)
                 bool keep;
                 {
                     bs_tab_metadata view;
-                    if (!bs_tab_decode(json_array_get(tabs, i - 1), &view, &e))
+                    if (!bs_tab_decode(json_array_get(tabs, i - 1), &view, err))
                         goto error;
                     keep = bs_tab_matches(&view, &(bs_tab_query){.context = o.context});
                 }
                 if (!keep)
                     json_array_remove(tabs, i - 1);
             }
-        if (!live && !bs_ux_refs(tabs, profile, &o, !strcmp(cmd, "tabs"), &e))
+        if (!live && !bs_ux_refs(tabs, profile, &o, !strcmp(cmd, "tabs"), err))
             goto error;
         tabs_ms = (bs_now() - stage) * 1000;
         if (!strcmp(cmd, "tabs")) {
             cache_ids("tabs", tabs);
             result = tabs;
             tabs = NULL;
-            if (!emit(result, &o, &e))
+            if (!emit(result, &o, err))
                 goto error;
             goto done;
         }
         if (o.pick) {
-            selected_tab = bs_ux_pick(tabs, false, &e);
+            selected_tab = bs_ux_pick(tabs, false, err);
             if (!selected_tab)
                 goto error;
             /* Reload metadata after the interaction, before any value acquisition. */
-            json_t *fresh = live ? bs_live_tabs(&o, &e) : bs_ff_tabs(profile, &e);
+            json_t *fresh = live ? bs_live_tabs(&o, err) : bs_ff_tabs(profile, err);
             if (!fresh)
                 goto error;
             bs_tab_batch before = {0}, after = {0};
             bool stable = false;
-            if (bs_tab_batch_decode(tabs, &before, &e) &&
-                bs_tab_batch_decode(fresh, &after, &e)) {
+            if (bs_tab_batch_decode(tabs, &before, err) &&
+                bs_tab_batch_decode(fresh, &after, err)) {
                 bs_tab_selection chosen = bs_tab_select(
                     before.items, before.count, &(bs_tab_query){.id = selected_tab});
                 stable = chosen.status == BS_TAB_OK &&
@@ -1213,15 +977,15 @@ int main(int argc, char **argv)
             bs_tab_batch_free(&after);
             if (!stable) {
                 json_decref(fresh);
-                if (!e.code)
-                    bs_fail(&e, BS_SOURCE, "Selected tab changed; run session --pick again");
+                if (!err->code)
+                    bs_fail(err, BS_SOURCE, "Selected tab changed; run session --pick again");
                 goto error;
             }
             json_decref(tabs);
             tabs = fresh;
             o.tab = selected_tab;
         } else if (o.tab && !live) {
-            selected_tab = bs_ux_resolve(o.tab, tabs, profile, &o, &e);
+            selected_tab = bs_ux_resolve(o.tab, tabs, profile, &o, err);
             if (!selected_tab)
                 goto error;
             o.tab = selected_tab;
@@ -1232,12 +996,12 @@ int main(int argc, char **argv)
             json_t *item;
             json_array_foreach(tabs, index, item) json_array_append_new(
                 result, json_string(o.redact ? "[redacted]" : bs_str(item, "url")));
-            if (!emit(result, &o, &e))
+            if (!emit(result, &o, err))
                 goto error;
             goto done;
         }
         bs_tab_batch decoded = {0};
-        if (!bs_tab_batch_decode(tabs, &decoded, &e))
+        if (!bs_tab_batch_decode(tabs, &decoded, err))
             goto error;
         /* Formal IDs are opaque. Establish uniqueness before checking scope. */
         bs_tab_selection chosen =
@@ -1247,21 +1011,21 @@ int main(int argc, char **argv)
             found = decoded.items[chosen.index];
         bs_tab_batch_free(&decoded);
         if (chosen.status != BS_TAB_OK) {
-            bs_fail(&e, BS_SOURCE, chosen.status == BS_TAB_AMBIGUOUS
+            bs_fail(err, BS_SOURCE, chosen.status == BS_TAB_AMBIGUOUS
                                        ? "Ambiguous tab ID"
                                        : "Tab ID is absent or stale; run tabs again");
             goto error;
         }
         if (!bs_tab_matches(&found, &(bs_tab_query){.url = o.url})) {
-            bs_fail(&e, BS_SOURCE, "Tab URL changed or does not match --url");
+            bs_fail(err, BS_SOURCE, "Tab URL changed or does not match --url");
             goto error;
         }
         if (!bs_tab_matches(&found, &(bs_tab_query){.context = o.context})) {
-            bs_fail(&e, BS_SOURCE, "Tab context does not match --context");
+            bs_fail(err, BS_SOURCE, "Tab context does not match --context");
             goto error;
         }
         if (!bs_tab_binding_usable(&found) || (!live && !found.context)) {
-            bs_fail(&e, BS_SOURCE, "Selected tab has incomplete binding metadata");
+            bs_fail(err, BS_SOURCE, "Selected tab has incomplete binding metadata");
             goto error;
         }
         if (live) {
@@ -1271,7 +1035,7 @@ int main(int argc, char **argv)
         selected_url = strdup(found.url);
         selected_context = found.context ? strdup(found.context) : NULL;
         if (!selected_url || (found.context && !selected_context)) {
-            bs_fail(&e, BS_IO, "Out of memory");
+            bs_fail(err, BS_IO, "Out of memory");
             goto error;
         }
         o.url = selected_url;
@@ -1279,31 +1043,31 @@ int main(int argc, char **argv)
             o.context = selected_context;
         if (!strcmp(cmd, "urls")) {
             result = json_pack("[s]", o.redact ? "[redacted]" : o.url);
-            if (!emit(result, &o, &e))
+            if (!emit(result, &o, err))
                 goto error;
             goto done;
         }
         bs_url p;
-        if (!bs_url_parse(o.url, &p, &e))
+        if (!bs_url_parse(o.url, &p, err))
             goto error;
         bs_url_free(&p);
     }
     if (!live && !o.context)
         o.context = "0";
     stage = bs_now();
-    cookies = live && o.relaunch ? bs_live_relaunch_cookies(&o, o.url, &source, &e)
-              : live ? bs_live_cookies(&o, o.url, &source, &e)
+    cookies = live && o.relaunch ? bs_live_relaunch_cookies(&o, o.url, &source, err)
+              : live ? bs_live_cookies(&o, o.url, &source, err)
               : !strcmp(o.browser, "chrome")
-                  ? bs_chrome_offline_cookies(o.profile, &o, o.url, &source, &e)
-                  : bs_ff_cookies(profile, &o, o.url, &source, &e);
+                  ? bs_chrome_offline_cookies(o.profile, &o, o.url, &source, err)
+                  : bs_ff_cookies(profile, &o, o.url, &source, err);
     if (!cookies)
         goto error;
     cookies_ms = (bs_now() - stage) * 1000;
     bs_url scope_url;
-    if (!bs_url_parse(o.url, &scope_url, &e))
+    if (!bs_url_parse(o.url, &scope_url, err))
         goto error;
     bs_cookie_query query = {&scope_url, o.context, o.name, o.include_expired};
-    json_t *selected = bs_cookie_select(cookies, &query, (double)time(NULL), &e);
+    json_t *selected = bs_cookie_select(cookies, &query, (double)time(NULL), err);
     bs_url_free(&scope_url);
     if (!selected)
         goto error;
@@ -1319,12 +1083,12 @@ int main(int argc, char **argv)
                                     json_string("cookie-candidate"));
     }
     json_t *verification_summary = NULL;
-    if (o.verify && !bs_verify_cookies(cookies, o.url, o.timeout_ms, &verification_summary, &e)) {
+    if (o.verify && !bs_verify_cookies(cookies, o.url, o.timeout_ms, &verification_summary, err)) {
         json_decref(verification_summary);
         goto error;
     }
     stage = bs_now();
-    bundles = (o.fetch || o.session) ? bs_session_select(&cookies, &o, &e) : json_array();
+    bundles = (o.fetch || o.session) ? bs_session_select(&cookies, &o, err) : json_array();
     if (!bundles) {
         json_decref(verification_summary);
         goto error;
@@ -1343,7 +1107,7 @@ int main(int argc, char **argv)
                        "validation", "not-tested; candidates only", "count",
                        (int)json_array_size(cookies), "top_level_site", json_null(), "limitations");
     if (!result) {
-        bs_fail(&e, BS_IO, "Cannot allocate result");
+        bs_fail(err, BS_IO, "Cannot allocate result");
         goto error;
     }
     if (o.top_level_site)
@@ -1384,29 +1148,29 @@ int main(int argc, char **argv)
                   (double)usage.ru_utime.tv_sec * 1000 + (double)usage.ru_utime.tv_usec / 1000,
                   "cpu_system_ms",
                   (double)usage.ru_stime.tv_sec * 1000 + (double)usage.ru_stime.tv_usec / 1000));
-    if (o.diff && !bs_apply_diff(result, o.diff, &e)) {
+    if (o.diff && !bs_apply_diff(result, o.diff, err)) {
         json_decref(verification_summary);
         json_decref(result);
         result = NULL;
         goto error;
     }
-    if (!emit(result, &o, &e)) {
+    if (!emit(result, &o, err)) {
         json_decref(verification_summary);
         goto error;
     }
     json_decref(verification_summary);
     goto done;
+    goto done;
 error:
-    rc = e.code ? e.code : BS_IO;
+    rc = err->code ? err->code : BS_IO;
     fputs(BS_APP_NAME ": ", stderr);
-    bs_ux_escape(stderr, *e.message ? e.message : "operation failed");
+    bs_ux_escape(stderr, *err->message ? err->message : "operation failed");
     fputc('\n', stderr);
 done:
-    free(entry_arguments);
-    if (e.code && rc == 0) {
-        rc = e.code;
+    if (err->code && rc == 0) {
+        rc = err->code;
         fputs(BS_APP_NAME ": ", stderr);
-        bs_ux_escape(stderr, e.message);
+        bs_ux_escape(stderr, err->message);
         fputc('\n', stderr);
     }
     json_decref(result);
@@ -1419,6 +1183,713 @@ done:
     free(selected_context);
     free(browser);
     free(selected_tab);
+    return rc;
+}
+
+typedef struct {
+    const char *command;
+    bs_options opt;
+    uint64_t seen;
+    char **pos;
+    int npos, cap;
+    bool explicit_command;
+} bs_segment;
+
+typedef struct {
+    bs_options global;
+    uint64_t global_seen;
+    bool format_seen;
+    bool version;
+    bs_segment *segments;
+    size_t count, cap;
+} bs_invocation;
+
+static bool option_global(const char *name)
+{
+    static const char *const names[] = {
+        "browser", "profile", "instance", "backend", "format", "json", "color", "redact",
+        "include-expired", "details", "patterns", "key-store", "timeout-ms", "help", "version"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i)
+        if (!strcmp(name, names[i]))
+            return true;
+    return false;
+}
+
+static bool segment_push(bs_invocation *inv, bs_segment *cur, bs_error *e)
+{
+    if (inv->count == inv->cap) {
+        size_t next = inv->cap ? inv->cap * 2 : 8;
+        bs_segment *grown = realloc(inv->segments, next * sizeof *grown);
+        if (!grown) {
+            bs_fail(e, BS_IO, "Out of memory");
+            return false;
+        }
+        inv->segments = grown;
+        inv->cap = next;
+    }
+    inv->segments[inv->count++] = *cur;
+    memset(cur, 0, sizeof *cur);
+    return true;
+}
+
+static bool segment_add_pos(bs_segment *cur, char *word, bs_error *e)
+{
+    if (cur->npos == cur->cap) {
+        int next = cur->cap ? cur->cap * 2 : 4;
+        char **grown = realloc(cur->pos, (size_t)next * sizeof *grown);
+        if (!grown) {
+            bs_fail(e, BS_IO, "Out of memory");
+            return false;
+        }
+        cur->pos = grown;
+        cur->cap = next;
+    }
+    cur->pos[cur->npos++] = word;
+    return true;
+}
+
+static bool set_option(bs_invocation *inv, bs_segment *cur, const bs_optdef *defs, size_t n,
+                       size_t index, const char *value, bs_error *e)
+{
+    const char *name = defs[index].name;
+    bool global = option_global(name);
+    bs_options *target = global ? &inv->global : &cur->opt;
+    uint64_t *seen = global ? &inv->global_seen : &cur->seen;
+    if (defs[index].argument && ((*seen >> index) & 1)) {
+        bs_fail(e, BS_USAGE, "Repeated --%s; select it only once", name);
+        return false;
+    }
+    *seen |= (uint64_t)1 << index;
+    if (!strcmp(name, "version")) {
+        puts(BS_APP_NAME " " BSESS_VERSION);
+        inv->version = true;
+        return true;
+    }
+    if (!strcmp(name, "format") || !strcmp(name, "json")) {
+        const char *format = !strcmp(name, "json") ? "json" : value;
+        if (inv->format_seen && strcmp(inv->global.format, format)) {
+            bs_fail(e, BS_USAGE, "Conflicting formats; use --json or --format FORMAT");
+            return false;
+        }
+        inv->global.format = format;
+        inv->format_seen = true;
+        return true;
+    }
+#define VAL(N, F)                                                                                  \
+    if (!strcmp(name, N)) {                                                                        \
+        target->F = value;                                                                         \
+        return true;                                                                               \
+    }
+#define FLAG(N, F)                                                                                 \
+    if (!strcmp(name, N)) {                                                                        \
+        target->F = true;                                                                          \
+        return true;                                                                               \
+    }
+    VAL("browser", browser)
+    VAL("profile", profile)
+    VAL("tab", tab)
+    VAL("url", url)
+    VAL("context", context)
+    VAL("top-level-site", top_level_site)
+    VAL("instance", instance)
+    VAL("backend", backend)
+    VAL("color", color)
+    VAL("name", name)
+    VAL("output", output)
+    VAL("binary", binary)
+    VAL("patterns", patterns)
+    VAL("key-store", key_store)
+    VAL("diff", diff)
+    FLAG("fetch", fetch)
+    FLAG("all", all)
+    FLAG("cookie", cookies)
+    FLAG("session", session)
+    FLAG("redact", redact)
+    FLAG("headless", headless)
+    FLAG("temporary", temporary)
+    FLAG("pick", pick)
+    FLAG("include-expired", include_expired)
+    FLAG("verify", verify)
+    FLAG("relaunch", relaunch)
+    FLAG("help", help)
+    FLAG("details", details)
+    if (!strcmp(name, "min-score")) {
+        char *end;
+        errno = 0;
+        double x = strtod(value, &end);
+        if (errno || !*value || *end || !(x >= 0.0 && x <= 100.0)) {
+            bs_fail(e, BS_USAGE, "min-score must be between 0 and 100");
+            return false;
+        }
+        target->min_score = x;
+        target->min_score_set = true;
+        return true;
+    }
+    if (!strcmp(name, "timeout-ms")) {
+        char *end;
+        errno = 0;
+        long x = strtol(value, &end, 10);
+        if (errno || !*value || *end || x < 1 || x > 120000) {
+            bs_fail(e, BS_USAGE, "timeout-ms must be between 1 and 120000");
+            return false;
+        }
+        target->timeout_ms = x;
+        return true;
+    }
+#undef VAL
+#undef FLAG
+    (void)n;
+    (void)cur;
+    bs_fail(e, BS_USAGE, "Unknown option; use --help");
+    return false;
+}
+
+static const bs_optdef *find_long(const bs_optdef *defs, size_t n, const char *body, size_t length,
+                                  size_t *index)
+{
+    for (size_t i = 0; i < n; ++i)
+        if (strlen(defs[i].name) == length && !memcmp(defs[i].name, body, length)) {
+            if (index)
+                *index = i;
+            return &defs[i];
+        }
+    return NULL;
+}
+
+static const bs_optdef *find_short(const bs_optdef *defs, size_t n, char c, size_t *index)
+{
+    for (size_t i = 0; i < n; ++i)
+        if (defs[i].short_name == (int)c) {
+            if (index)
+                *index = i;
+            return &defs[i];
+        }
+    return NULL;
+}
+
+static bool parse_invocation(int argc, char **argv, bs_invocation *inv, bs_error *e)
+{
+    size_t n;
+    const bs_optdef *defs = bs_option_registry(&n);
+    memset(inv, 0, sizeof *inv);
+    inv->global.backend = "auto";
+    inv->global.format = "text";
+    inv->global.color = "auto";
+    inv->global.timeout_ms = 10000;
+    bs_segment cur = {0};
+    bool end_options = false;
+    for (int i = 1; i < argc; ++i) {
+        char *word = argv[i];
+        if (!end_options && !strcmp(word, "--")) {
+            if (cur.command && !strcmp(cur.command, "help")) {
+                end_options = true;
+                continue;
+            }
+            if (cur.command && i + 1 < argc && bs_command_exists(argv[i + 1])) {
+                if (!segment_push(inv, &cur, e))
+                    goto fail;
+                continue;
+            }
+            end_options = true;
+            continue;
+        }
+        if (!end_options && word[0] == '-' && word[1]) {
+            if (word[1] == '-') {
+                const char *body = word + 2;
+                const char *equal = strchr(body, '=');
+                size_t length = equal ? (size_t)(equal - body) : strlen(body);
+                size_t index = 0;
+                const bs_optdef *opt = find_long(defs, n, body, length, &index);
+                if (!opt) {
+                    bs_fail(e, BS_USAGE, "Unknown option or missing option argument; use --help");
+                    goto fail;
+                }
+                const char *value = NULL;
+                if (opt->argument) {
+                    if (equal)
+                        value = equal + 1;
+                    else if (i + 1 < argc)
+                        value = argv[++i];
+                    else {
+                        bs_fail(e, BS_USAGE,
+                                "Unknown option or missing option argument; use --help");
+                        goto fail;
+                    }
+                } else if (equal) {
+                    bs_fail(e, BS_USAGE, "Unknown option or missing option argument; use --help");
+                    goto fail;
+                }
+                if (!set_option(inv, &cur, defs, n, index, value, e))
+                    goto fail;
+                if (inv->version)
+                    return true;
+                continue;
+            }
+            for (size_t j = 1; word[j]; ++j) {
+                size_t index = 0;
+                const bs_optdef *opt = find_short(defs, n, word[j], &index);
+                if (!opt) {
+                    bs_fail(e, BS_USAGE, "Unknown option or missing option argument; use --help");
+                    goto fail;
+                }
+                const char *value = NULL;
+                if (opt->argument) {
+                    if (word[j + 1])
+                        value = word + j + 1;
+                    else if (i + 1 < argc)
+                        value = argv[++i];
+                    else {
+                        bs_fail(e, BS_USAGE,
+                                "Unknown option or missing option argument; use --help");
+                        goto fail;
+                    }
+                    if (!set_option(inv, &cur, defs, n, index, value, e))
+                        goto fail;
+                    if (inv->version)
+                        return true;
+                    break;
+                }
+                if (!set_option(inv, &cur, defs, n, index, NULL, e))
+                    goto fail;
+                if (inv->version)
+                    return true;
+            }
+            continue;
+        }
+        if (!end_options && cur.command && !strcmp(cur.command, "help")) {
+            if (!segment_add_pos(&cur, word, e))
+                goto fail;
+            continue;
+        }
+        if (!end_options && bs_command_exists(word)) {
+            if (cur.command) {
+                if (!segment_push(inv, &cur, e))
+                    goto fail;
+            }
+            cur.command = word;
+            cur.explicit_command = true;
+        } else if (!cur.command) {
+            cur.command = word;
+            cur.explicit_command = true;
+        } else if (!segment_add_pos(&cur, word, e))
+            goto fail;
+    }
+    if (cur.command || cur.seen || cur.npos) {
+        if (!segment_push(inv, &cur, e))
+            goto fail;
+    }
+    return true;
+fail:
+    free(cur.pos);
+    return false;
+}
+
+static bool validate_options(const bs_options *o, bs_error *e)
+{
+    if (o->browser && !enum_ok(o->browser, "firefox", "chrome", NULL))
+        bs_fail(e, BS_USAGE, "Unknown browser");
+    else if (!enum_ok(o->backend, "auto", "offline", "live"))
+        bs_fail(e, BS_USAGE, "Unknown backend");
+    else if (!o->format || (strcmp(o->format, "text") && strcmp(o->format, "json") &&
+                            strcmp(o->format, "ndjson") && strcmp(o->format, "netscape") &&
+                            strcmp(o->format, "curl") && strcmp(o->format, "har") &&
+                            strcmp(o->format, "burp-json") && strcmp(o->format, "env")))
+        bs_fail(e, BS_USAGE, "Unknown format");
+    else if (!enum_ok(o->color, "auto", "always", "never"))
+        bs_fail(e, BS_USAGE, "Unknown color mode; use auto, always or never");
+#ifdef __APPLE__
+    else if (o->key_store && !enum_ok(o->key_store, "auto", "keychain", NULL))
+#else
+    else if (o->key_store && !enum_ok(o->key_store, "auto", "secret-service", "kwallet"))
+#endif
+        bs_fail(e, BS_USAGE, "Unknown key store");
+    else if (o->all && o->fetch)
+        bs_fail(e, BS_USAGE, "--all and --fetch are mutually exclusive");
+    else if (o->instance && !strcmp(o->backend, "offline"))
+        bs_fail(e, BS_USAGE, "--instance conflicts with --backend offline");
+    else if (o->diff && !*o->diff)
+        bs_fail(e, BS_USAGE, "--diff requires a baseline path");
+    else if (o->min_score_set && o->verify)
+        bs_fail(e, BS_USAGE, "--min-score and --verify cannot be combined");
+    else if (o->relaunch && !strcmp(o->backend, "offline"))
+        bs_fail(e, BS_USAGE, "--relaunch conflicts with --backend offline");
+    else if (o->relaunch && o->instance)
+        bs_fail(e, BS_USAGE, "--relaunch conflicts with --instance");
+    if (!e->code && o->url) {
+        bs_url u;
+        if (!bs_url_parse(o->url, &u, e))
+            return false;
+        bs_url_free(&u);
+    }
+    if (!e->code && o->top_level_site) {
+        bs_url u;
+        if (!bs_url_parse(o->top_level_site, &u, e))
+            return false;
+        bs_url_free(&u);
+    }
+    return !e->code;
+}
+
+static bs_options merge_segment(const bs_invocation *inv, const bs_segment *seg)
+{
+    bs_options o = inv->global;
+    size_t n;
+    const bs_optdef *defs = bs_option_registry(&n);
+    for (size_t i = 0; i < n; ++i) {
+        if (!(seg->seen & ((uint64_t)1 << i)))
+            continue;
+        const char *name = defs[i].name;
+#define CP(N, F)                                                                                   \
+    if (!strcmp(name, N)) {                                                                        \
+        o.F = seg->opt.F;                                                                          \
+        continue;                                                                                  \
+    }
+        CP("tab", tab)
+        CP("url", url)
+        CP("context", context)
+        CP("top-level-site", top_level_site)
+        CP("name", name)
+        CP("output", output)
+        CP("binary", binary)
+        CP("diff", diff)
+        CP("fetch", fetch)
+        CP("all", all)
+        CP("cookie", cookies)
+        CP("session", session)
+        CP("headless", headless)
+        CP("temporary", temporary)
+        CP("pick", pick)
+        CP("verify", verify)
+        CP("relaunch", relaunch)
+        if (!strcmp(name, "min-score")) {
+            o.min_score = seg->opt.min_score;
+            o.min_score_set = seg->opt.min_score_set;
+        }
+#undef CP
+    }
+    return o;
+}
+
+static bool validate_segment_usage(const bs_options *o, const char *cmd, int argc, char **argv,
+                                   bs_error *e)
+{
+    if (!strcmp(cmd, "help")) {
+        for (int i = 0; i < argc; ++i)
+            if (!bs_command_exists(argv[i])) {
+                bs_fail(e, BS_USAGE, "Unknown help command; try " BS_APP_NAME " help session");
+                return false;
+            }
+        return true;
+    }
+    if (!bs_command_exists(cmd)) {
+        bs_fail(e, BS_USAGE, "Unknown command; try " BS_APP_NAME " help");
+        return false;
+    }
+    if (!strcmp(cmd, "tui")) {
+        if (argc) {
+            bs_fail(e, BS_USAGE, "tui accepts scope options, not positional arguments");
+            return false;
+        }
+        return true;
+    }
+    if (!strcmp(cmd, "completion")) {
+        if (argc != 1) {
+            bs_fail(e, BS_USAGE, "completion requires bash, zsh or fish");
+            return false;
+        }
+        return true;
+    }
+    if (!strcmp(cmd, "browser")) {
+        if (!argc) {
+            bs_fail(e, BS_USAGE, "browser requires launch or stop");
+            return false;
+        }
+        if (!strcmp(argv[0], "launch")) {
+            if (argc > 2) {
+                bs_fail(e, BS_USAGE, "browser launch requires firefox or chrome");
+                return false;
+            }
+            if (argc == 2 && o->browser && strcmp(o->browser, argv[1])) {
+                bs_fail(e, BS_USAGE, "Conflicting browser selections");
+                return false;
+            }
+            const char *browser = argc == 2 ? argv[1] : o->browser;
+            if (!browser || !enum_ok(browser, "firefox", "chrome", NULL)) {
+                bs_fail(e, BS_USAGE, "browser launch requires firefox or chrome");
+                return false;
+            }
+            return true;
+        }
+        if (!strcmp(argv[0], "stop")) {
+            if (argc != 1) {
+                bs_fail(e, BS_USAGE, "Unknown browser action or extra argument");
+                return false;
+            }
+            return true;
+        }
+        bs_fail(e, BS_USAGE, "Unknown browser action or extra argument");
+        return false;
+    }
+    if (!strcmp(cmd, "artifacts")) {
+        if (argc || o->url || o->profile || o->instance || o->tab || o->pick || o->name ||
+            o->browser || o->context || o->top_level_site || o->fetch || o->all || o->cookies ||
+            o->session) {
+            bs_fail(e, BS_USAGE,
+                    "artifacts scans known local user paths and accepts no URL/profile/tab/browser scope");
+            return false;
+        }
+        if (o->verify || o->relaunch || !strcmp(o->backend, "live")) {
+            bs_fail(e, BS_USAGE, "--verify/--relaunch/--backend live are not valid for artifacts");
+            return false;
+        }
+        return true;
+    }
+    bool new_command = !strcmp(cmd, "storage") || !strcmp(cmd, "sessions") ||
+                       !strcmp(cmd, "passwords");
+    if (new_command) {
+        bool storage_cmd = !strcmp(cmd, "storage");
+        bool sessions_cmd = !strcmp(cmd, "sessions");
+        if (o->verify || o->min_score_set || o->relaunch) {
+            bs_fail(e, BS_USAGE, "--verify/--min-score/--relaunch are not valid for this command");
+            return false;
+        }
+        if (o->name || o->fetch || o->all || o->cookies || o->session || o->pick ||
+            o->top_level_site) {
+            bs_fail(e, BS_USAGE, "This option is not valid for the selected command");
+            return false;
+        }
+        if (o->tab && !storage_cmd) {
+            bs_fail(e, BS_USAGE, "--tab is only valid for live storage");
+            return false;
+        }
+        if (sessions_cmd) {
+            if (argc || o->url || o->tab || o->pick) {
+                bs_fail(e, BS_USAGE, "sessions accepts scope/profile options, not a URL or tab");
+                return false;
+            }
+        } else if (argc) {
+            if (argc != 1 || o->url) {
+                bs_fail(e, BS_USAGE, "Unexpected or duplicate URL; provide at most one URL");
+                return false;
+            }
+        }
+        return true;
+    }
+    if (strcmp(cmd, "profiles") && strcmp(cmd, "tabs") && strcmp(cmd, "urls") &&
+        strcmp(cmd, "doctor") && strcmp(cmd, "extract") && strcmp(cmd, "session") &&
+        strcmp(cmd, "cookies")) {
+        bs_fail(e, BS_USAGE, "Unknown command");
+        return false;
+    }
+    bool preset = !strcmp(cmd, "session") || !strcmp(cmd, "cookies");
+    if (strcmp(cmd, "profiles") && strcmp(cmd, "tabs") && strcmp(cmd, "urls") &&
+        strcmp(cmd, "doctor") && strcmp(cmd, "extract")) {
+        if (argc > 1 || (argc == 1 && o->url)) {
+            bs_fail(e, BS_USAGE,
+                    "Unexpected or duplicate URL; try " BS_APP_NAME
+                    " session https://example.test/");
+            return false;
+        }
+    } else if (argc) {
+        bs_fail(e, BS_USAGE,
+                "Unexpected or duplicate URL; try " BS_APP_NAME " session https://example.test/");
+        return false;
+    }
+    if (o->verify && strcmp(cmd, "cookies") && strcmp(cmd, "extract")) {
+        bs_fail(e, BS_USAGE, "--verify is only valid for cookies/extract");
+        return false;
+    }
+    if (o->min_score_set && strcmp(cmd, "artifacts")) {
+        bs_fail(e, BS_USAGE, "--min-score is only valid for artifacts");
+        return false;
+    }
+    if (o->diff && strcmp(cmd, "cookies") && strcmp(cmd, "session") && strcmp(cmd, "extract")) {
+        bs_fail(e, BS_USAGE,
+                "--diff is only valid for cookies/session/extract and new extraction commands");
+        return false;
+    }
+    if (o->relaunch && strcmp(cmd, "cookies") && strcmp(cmd, "session") && strcmp(cmd, "extract")) {
+        bs_fail(e, BS_USAGE, "--relaunch is only valid for live cookie/session extraction");
+        return false;
+    }
+    if (preset) {
+        if (o->fetch || o->all || o->cookies || o->session) {
+            bs_fail(e, BS_USAGE,
+                    "Do not mix session/cookies with -f/-a/-c/-s; use legacy extract instead");
+            return false;
+        }
+        if (!o->url && !o->tab && !o->pick && argc == 0) {
+            bs_fail(e, BS_USAGE,
+                    "Target required; try " BS_APP_NAME
+                    " session https://example.test/ or session --pick");
+            return false;
+        }
+    }
+    if (o->name && strcmp(cmd, "cookies")) {
+        bs_fail(e, BS_USAGE,
+                "--name is only valid for cookies; try " BS_APP_NAME
+                " cookies URL --name sessionid");
+        return false;
+    }
+    if (o->pick && (!preset || o->url || o->tab || argc)) {
+        bs_fail(e, BS_USAGE, "--pick requires session/cookies without a URL or --tab");
+        return false;
+    }
+    if (o->pick && (!isatty(STDIN_FILENO) || !isatty(STDERR_FILENO))) {
+        bs_fail(e, BS_USAGE,
+                "--pick requires TTY stdin and stderr; use --url URL or --tab REF in scripts");
+        return false;
+    }
+    if (!strcmp(cmd, "extract")) {
+        if (!o->fetch && !o->all) {
+            bs_fail(e, BS_USAGE, "Extraction requires --fetch or --all");
+            return false;
+        }
+        if (!o->tab && !o->url) {
+            bs_fail(e, BS_USAGE, "Extraction requires --tab or --url");
+            return false;
+        }
+    }
+    if (preset && argc == 1) {
+        bs_url parsed;
+        if (!bs_url_parse(argv[0], &parsed, e))
+            return false;
+        bs_url_free(&parsed);
+    }
+    return true;
+}
+
+int main(int argc, char **argv)
+{
+    const char *entry = argc > 0 && argv[0] ? strrchr(argv[0], '/') : NULL;
+    entry = entry ? entry + 1 : argc > 0 && argv[0] ? argv[0] : BS_APP_NAME;
+    bool tui_entry = BS_TUI_NAME[0] && !strcmp(entry, BS_TUI_NAME);
+    char **entry_arguments = NULL;
+    signal(SIGPIPE, SIG_IGN);
+    if (curl_global_init(CURL_GLOBAL_DEFAULT)) {
+        fputs(BS_APP_NAME ": curl initialization failed\n", stderr);
+        return BS_IO;
+    }
+    bs_error e = {0};
+    bs_invocation inv = {0};
+    bs_options defaults = {.backend = "auto", .format = "text", .color = "auto", .timeout_ms = 10000};
+    int rc = 0;
+    if (argc == 1 && !tui_entry) {
+        help_usage(stdout, NULL, bs_ux_color(&defaults, STDOUT_FILENO));
+        goto done;
+    }
+    if (argc > 1 && !strcmp(argv[1], "__complete")) {
+        if (tui_entry) {
+            int words = argc > 2 ? argc - 1 : 2;
+            entry_arguments = calloc((size_t)words + 1, sizeof *entry_arguments);
+            if (!entry_arguments) {
+                bs_fail(&e, BS_IO, "Cannot allocate TUI completion context");
+                goto error;
+            }
+            entry_arguments[0] = "tui";
+            if (argc > 2)
+                for (int i = 2; i < argc; ++i)
+                    entry_arguments[i - 1] = argv[i];
+            else
+                entry_arguments[1] = "";
+            rc = bs_complete_words(words, entry_arguments, stdout, &e);
+        } else
+            rc = bs_complete_words(argc - 2, argv + 2, stdout, &e);
+        goto done;
+    }
+    if (tui_entry && (argc < 2 || strcmp(argv[1], "completion"))) {
+        entry_arguments = calloc((size_t)argc + 2, sizeof *entry_arguments);
+        if (!entry_arguments) {
+            bs_fail(&e, BS_IO, "Cannot allocate TUI entry arguments");
+            goto error;
+        }
+        entry_arguments[0] = argv[0];
+        entry_arguments[1] = "tui";
+        for (int i = 1; i < argc; ++i)
+            entry_arguments[i + 1] = argv[i];
+        argv = entry_arguments;
+        ++argc;
+    }
+    if (!parse_invocation(argc, argv, &inv, &e))
+        goto error;
+    if (inv.version) {
+        rc = 0;
+        goto done_invocation;
+    }
+    if (inv.count == 0) {
+        if (!validate_options(&inv.global, &e))
+            goto error;
+        if (inv.global.help) {
+            help(stdout, NULL, &inv.global);
+            goto done_invocation;
+        }
+        bs_segment implicit = {.command = "extract"};
+        if (!segment_push(&inv, &implicit, &e))
+            goto error;
+    }
+    for (size_t i = 0; i < inv.count; ++i) {
+        bs_options merged = merge_segment(&inv, &inv.segments[i]);
+        if (!validate_options(&merged, &e))
+            goto error;
+    }
+    if (inv.global.help) {
+        for (size_t i = 0; i < inv.count; ++i) {
+            const char *cmd = inv.segments[i].command ? inv.segments[i].command : "extract";
+            if (!bs_command_exists(cmd)) {
+                bs_fail(&e, BS_USAGE, "Unknown command; try " BS_APP_NAME " help");
+                goto error;
+            }
+            bs_options merged = merge_segment(&inv, &inv.segments[i]);
+            help(stdout, cmd, &merged);
+        }
+        goto done_invocation;
+    }
+    for (size_t i = 0; i < inv.count; ++i) {
+        bs_segment *seg = &inv.segments[i];
+        const char *cmd = seg->command ? seg->command : "extract";
+        if (inv.count > 1 && (!strcmp(cmd, "completion") || !strcmp(cmd, "tui"))) {
+            bs_fail(&e, BS_USAGE, "%s must be the only command", cmd);
+            goto error;
+        }
+        bs_options merged = merge_segment(&inv, seg);
+        if (!validate_segment_usage(&merged, cmd, seg->npos, seg->pos, &e))
+            goto error;
+    }
+    for (size_t i = 0; i < inv.count; ++i) {
+        bs_segment *seg = &inv.segments[i];
+        const char *cmd = seg->command ? seg->command : "extract";
+        bs_options merged = merge_segment(&inv, seg);
+        if (!strcmp(cmd, "help")) {
+            if (seg->npos == 0) {
+                help(stdout, NULL, &merged);
+                continue;
+            }
+            for (int j = 0; j < seg->npos; ++j) {
+                if (!bs_command_exists(seg->pos[j])) {
+                    bs_fail(&e, BS_USAGE,
+                            "Unknown help command; try " BS_APP_NAME " help session");
+                    goto error;
+                }
+                help(stdout, seg->pos[j], &merged);
+            }
+            continue;
+        }
+        rc = execute_command(merged, cmd, seg->explicit_command, seg->npos, seg->pos, &e);
+        if (rc)
+            break;
+    }
+    goto done_invocation;
+error:
+    rc = e.code ? e.code : BS_IO;
+    fputs(BS_APP_NAME ": ", stderr);
+    bs_ux_escape(stderr, *e.message ? e.message : "operation failed");
+    fputc('\n', stderr);
+done_invocation:
+    for (size_t i = 0; i < inv.count; ++i)
+        free(inv.segments[i].pos);
+    free(inv.segments);
+done:
+    free(entry_arguments);
     curl_global_cleanup();
     return rc;
 }

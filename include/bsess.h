@@ -32,7 +32,7 @@ typedef struct {
     /* Optional in-process metadata binding, not a CLI filter. Borrowed from
      * the caller's retained tab snapshot through live acquisition. */
     const bs_tab_metadata *tab_binding;
-    bool pick, help;
+    bool pick, help, details;
     bool fetch, all, cookies, session, redact, headless, temporary, include_expired;
     bool verify, relaunch, min_score_set;
     double min_score;
