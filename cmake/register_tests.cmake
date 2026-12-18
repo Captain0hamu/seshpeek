@@ -113,8 +113,7 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   add_executable(test-darwin-metadata "${_bs_verification}/tests/test_darwin_metadata.c"
     "${_bs_source}/src/platform_darwin_metadata.c")
   add_executable(test-unavailable "${_bs_verification}/tests/test_unavailable.c"
-    "${_bs_source}/src/live_unavailable.c" "${_bs_source}/src/chrome_unavailable.c"
-    "${_bs_source}/src/key_store_unavailable.c")
+    "${_bs_source}/src/live_unavailable.c")
   foreach(harness test-darwin-metadata test-unavailable)
     target_include_directories(${harness} PRIVATE "${_bs_source}/include")
     target_compile_definitions(${harness} PRIVATE _DARWIN_C_SOURCE)
@@ -143,6 +142,7 @@ else()
   bs_verification_python(live-protocol test_live_protocol.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
   bs_verification_python(chrome-offline test_chrome_offline.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
   bs_verification_python(chrome-profiles test_chrome_profiles.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  bs_verification_python(extended-features test_extended_features.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
   bs_verification_python(developer-entrypoint test_develop.py)
   bs_verification_python(demo-fixtures test_demo.py)
   bs_verification_python(real-check-guards test_real_firefox_check.py)

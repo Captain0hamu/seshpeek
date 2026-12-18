@@ -149,9 +149,6 @@ class DarwinOffline(unittest.TestCase):
                 ("tabs", "--backend", "live", "--profile", str(profile)),
                 ("doctor", "-b", "firefox", "--backend", "live", "--profile", str(profile)),
                 ("session", "--instance", "synthetic-missing", URL),
-                ("cookies", "-b", "chrome", "--profile", str(profile), URL, "--json"),
-                ("doctor", "-b", "chrome", "--profile", str(profile), "--json"),
-                ("profiles", "-b", "chrome", "--json"),
                 ("profiles", "-b", "firefox", "--backend", "live", "--json"),
             ]
             for args in commands:

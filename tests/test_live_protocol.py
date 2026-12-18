@@ -199,6 +199,16 @@ class WebSocketFixture:
                 for tab in contexts]}
         elif method == "Target.attachToTarget":
             result = {"sessionId": "synthetic-session"}
+        elif method in ("Runtime.evaluate", "script.evaluate"):
+            params = request["params"]
+            if params.get("awaitPromise") is not True:
+                raise ValueError("Live storage evaluation must await async results")
+            payload = {"local_storage": [["session", "SYNTHETIC-STORAGE-VALUE"],
+                                         ["preference", "synthetic"]],
+                       "indexeddb": [{"name": "synthetic-db", "version": 1,
+                                      "stores": {"items": [{"id": 1, "value": "synthetic"}]}}]}
+            result = {"result": {"type": "string",
+                                 "value": json.dumps(payload, separators=(",", ":"))}}
         elif method == "Network.getCookies":
             if request["params"] != {"urls": [URL]}:
                 raise ValueError("CDP cookie retrieval must be URL-scoped")
@@ -790,6 +800,29 @@ class LiveProtocol(unittest.TestCase):
             self.assertNotIn("cookies", session)
             redacted = self.command("session", URL, *common, "--redact")
             self.assertNotIn(PRIVATE, redacted.stdout)
+
+    def test_live_storage_localstorage_and_indexeddb(self):
+        with WebSocketFixture() as fixture:
+            self.write_state(websocket=fixture.url)
+            report = self.decoded(self.command("storage", URL, "--instance", INSTANCE,
+                                               "--context", "default"))
+            self.assertEqual(report["count"], 3)
+            self.assertEqual(report["source"]["tab"], "synthetic-tab")
+            self.assertEqual(report["source"]["websocket_transport"], "builtin-rfc6455")
+            values = {(r["area"], r["key"], json.dumps(r["value"], sort_keys=True))
+                      for r in report["storage"]}
+            self.assertIn(("localStorage", "session", '"SYNTHETIC-STORAGE-VALUE"'), values)
+            self.assertIn(("indexeddb", "items#0", '{"id": 1, "value": "synthetic"}'), values)
+            redacted = self.command("storage", URL, "--instance", INSTANCE,
+                                    "--context", "default", "--redact")
+            self.assertNotIn("SYNTHETIC-STORAGE-VALUE", redacted.stdout)
+        with WebSocketFixture() as fixture:
+            self.write_state(browser="chrome", websocket=fixture.url)
+            report = self.decoded(self.command("storage", URL, "-b", "chrome",
+                                               "--instance", INSTANCE))
+            self.assertEqual(report["count"], 3)
+            self.assertIn("Runtime.evaluate", fixture.methods)
+            self.assertIn("Target.attachToTarget", fixture.methods)
 
     def test_ux_live_help_completion_and_conflicts_do_not_connect(self):
         with WebSocketFixture() as fixture:

@@ -5,6 +5,7 @@ from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
+import platform
 import pty
 import re
 import select
@@ -27,10 +28,12 @@ FLAGS = {
     "context", "top-level-site", "instance", "backend", "format", "output",
     "redact", "binary", "patterns", "headless", "temporary", "timeout-ms",
     "help", "version", "key-store", "json", "color", "pick", "name",
+    "include-expired", "verify", "diff", "min-score", "relaunch",
 }
 SHORT = {"-f", "-a", "-c", "-s", "-b", "-h", "-v"}
 ROOT = {"profiles", "tabs", "urls", "session", "cookies", "extract", "help",
-        "doctor", "completion", "browser", "tui"}
+        "doctor", "completion", "browser", "tui", "storage", "sessions",
+        "passwords", "artifacts"}
 
 
 class CompletionTests(unittest.TestCase):
@@ -114,8 +117,13 @@ class CompletionTests(unittest.TestCase):
         self.assertFalse((self.root / "runtime" / "bsess").exists())
 
     def test_key_store_enum_is_static(self):
-        self.assertEqual(self.candidates("--key-store", "s"), ["secret-service"])
-        self.assertEqual(self.candidates("--key-store=kw"), ["--key-store=kwallet"])
+        if platform.system() == "Darwin":
+            self.assertEqual(self.candidates("--key-store", ""), ["auto", "keychain"])
+            self.assertEqual(self.candidates("--key-store", "k"), ["keychain"])
+            self.assertEqual(self.candidates("--key-store=key"), ["--key-store=keychain"])
+        else:
+            self.assertEqual(self.candidates("--key-store", "s"), ["secret-service"])
+            self.assertEqual(self.candidates("--key-store=kw"), ["--key-store=kwallet"])
         self.assertFalse(self.marker.exists())
 
     def test_metadata_cache_invalid(self):
@@ -233,7 +241,7 @@ class CompletionTests(unittest.TestCase):
             ("--browser", ["firefox", "chrome"]),
             ("-b", ["firefox", "chrome"]),
             ("--backend", ["auto", "offline", "live"]),
-            ("--format", ["text", "json", "ndjson"]),
+            ("--format", ["text", "json", "ndjson", "netscape", "curl", "har", "burp-json", "env"]),
             ("--color", ["auto", "always", "never"]),
         ):
             self.assertEqual(self.candidates(option, ""), values)
@@ -297,7 +305,7 @@ class CompletionTests(unittest.TestCase):
         self.run_command([shell, "-n", str(self.scripts["bash"])])
         cases = [
             (["bsess", "ur"], ["urls"]),
-            (["bsess", "sess"], ["session"]),
+            (["bsess", "sess"], ["session", "sessions"]),
             (["bsess", "cook"], ["cookies"]),
             (["bsess", "ext"], ["extract"]),
             (["bsess", "hel"], ["help"]),
@@ -337,7 +345,7 @@ class CompletionTests(unittest.TestCase):
         # The installed compdef is also checked using the real completion system.
         for words, expected in [
             (["bsess", "ur"], ["urls"]),
-            (["bsess", "sess"], ["session"]),
+            (["bsess", "sess"], ["session", "sessions"]),
             (["bsess", "cook"], ["cookies"]),
             (["bsess", "ext"], ["extract"]),
             (["bsess", "hel"], ["help"]),
@@ -375,7 +383,7 @@ class CompletionTests(unittest.TestCase):
         self.run_command([shell, "--no-config", "-n", str(self.scripts["fish"])])
         for line, expected in [
             ("bsess ur", ["urls"]),
-            ("bsess sess", ["session"]),
+            ("bsess sess", ["session", "sessions"]),
             ("bsess cook", ["cookies"]),
             ("bsess ext", ["extract"]),
             ("bsess hel", ["help"]),

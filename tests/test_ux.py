@@ -207,9 +207,9 @@ class UX(unittest.TestCase):
                 self.run_cli("--profile", str(self.profile), *args, code=2)
 
     def test_exact_name_preserves_duplicate_scope(self):
-        self.db.execute("INSERT INTO moz_cookies VALUES (?,?,?,?,?,?,?,?,?,?)",
+        self.db.execute("INSERT INTO moz_cookies VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
             ("example.test", "/app", "sessionid", "TEST-DUPLICATE", int(time.time()) + 3600,
-             1, 1, "", 0, 0))
+             1, 1, "", 0, 0, int(time.time())*1_000_000, int(time.time())*1_000_000, 0))
         self.db.commit()
         report = json.loads(self.command("cookies", URL, "--name", "sessionid", "--json").stdout)
         self.assertEqual(report["count"], 2)
@@ -224,9 +224,10 @@ class UX(unittest.TestCase):
             self.assertEqual(empty["cookies"], [])
 
     def test_exact_name_json_ndjson_and_redaction_keep_metadata_and_order(self):
-        self.db.execute("INSERT INTO moz_cookies VALUES (?,?,?,?,?,?,?,?,?,?)",
+        self.db.execute("INSERT INTO moz_cookies VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (".example.test", "/app", "sessionid", "TEST-DUPLICATE",
-                         4102444800, 1, 0, "^userContextId=0&partitionKey=opaque", 2, 0))
+                         4102444800, 1, 0, "^userContextId=0&partitionKey=opaque", 2, 0,
+                         4102444700*1_000_000, 4102444700*1_000_000, 0))
         self.db.commit()
         reports = {}
         for redact in (False, True):

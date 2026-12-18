@@ -651,9 +651,9 @@ finally:
         t.expect(lambda s: "SYNTHETIC-ACK" in s, "all synthetic helper bytes acknowledged")
         t.finish(0)
 
-    @unittest.skipIf(os.uname().sysname == "Darwin", "Chrome offline is Linux-only")
     def test_chrome_discovery_url_metadata_fifo_and_explicit_url(self):
-        root = Path(self.env["XDG_CONFIG_HOME"]) / "google-chrome"
+        config_root = self.root / "chrome-config"
+        root = config_root / ("Chrome" if sys.platform == "darwin" else "google-chrome")
         profile = root / "Default"
         profile.mkdir(parents=True)
         (root / "Local State").write_text(json.dumps({"profile": {"info_cache": {
@@ -661,7 +661,8 @@ finally:
         (profile / "Preferences").write_text(json.dumps({"profile": {"name": "Synthetic Chrome PTY"}}))
         (profile / "Network").mkdir()
         os.mkfifo(profile / "Network" / "Cookies", 0o600)
-        env = dict(self.env, PATH="/no-browser-or-http-executable")
+        env = dict(self.env, PATH="/no-browser-or-http-executable",
+                   CHROME_CONFIG_HOME=str(config_root))
         t = self.start(explicit=False, env=env)
         t.ready("Choose a browser")
         t.send(b"j\r")

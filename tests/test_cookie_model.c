@@ -37,7 +37,7 @@ char *__wrap_strdup(const char *s)
 static void core(void)
 {
     bs_url url = {"https", "sub.example.test", "/app/page"};
-    bs_cookie_query q = {&url, "01", "sid"};
+    bs_cookie_query q = {&url, "01", "sid", false};
     bs_cookie_metadata c = {.name = "sid", .domain = ".EXAMPLE.test", .path = "/app",
         .context = "1", .host_only = BS_COOKIE_TRUE, .secure = BS_COOKIE_TRUE,
         .session_only = BS_COOKIE_FALSE, .has_expiry = true, .expiry = 10.5};
@@ -115,7 +115,7 @@ static void boundary(void)
     assert(input);
     json_t *snapshot = json_deep_copy(input);
     bs_url url = {"http", "example.test", "/"};
-    bs_cookie_query q = {&url, "0", NULL};
+    bs_cookie_query q = {&url, "0", NULL, false};
     bs_cookie_metadata c = bs_cookie_decode(json_array_get(input, 0));
     assert(!strcmp(c.path, "") && !c.context && !c.has_expiry);
     assert(c.secure == BS_COOKIE_UNKNOWN && c.session_only == BS_COOKIE_UNKNOWN);
@@ -255,10 +255,152 @@ static void session_selection(void)
     json_decref(original);
 }
 
+
+static void rfc6265(void)
+{
+    bs_url url = {"https", "sub.example.test", "/app/page"};
+    bs_cookie_query q = {&url, "0", NULL, false};
+    bs_cookie_metadata c = {.name = "sid", .domain = "example.test", .path = "/app",
+        .context = "0", .host_only = BS_COOKIE_TRUE, .secure = BS_COOKIE_FALSE,
+        .session_only = BS_COOKIE_TRUE, .has_expiry = false};
+    /* host-only requires the exact host; a domain cookie matches suffixes. */
+    assert(!bs_cookie_applies(&c, &q, 0));
+    url.host = "example.test";
+    assert(bs_cookie_applies(&c, &q, 0));
+    c.domain = ".example.test";
+    c.host_only = BS_COOKIE_FALSE;
+    url.host = "sub.example.test";
+    assert(bs_cookie_applies(&c, &q, 0));
+    url.host = "a.b.example.test";
+    assert(bs_cookie_applies(&c, &q, 0));
+    url.host = "notexample.test";
+    assert(!bs_cookie_applies(&c, &q, 0));
+    /* Legacy leading-dot storage without host_only is a domain cookie. */
+    c.domain = ".EXAMPLE.test";
+    c.host_only = BS_COOKIE_UNKNOWN;
+    url.host = "sub.example.test";
+    assert(bs_cookie_applies(&c, &q, 0));
+    /* IP hosts match identically and never by suffix. */
+    url.path = "/";
+    c.path = "/";
+    url.host = "127.0.0.1";
+    c.domain = "127.0.0.1";
+    c.host_only = BS_COOKIE_FALSE;
+    assert(bs_cookie_applies(&c, &q, 0));
+    url.host = "127.0.0.1";
+    c.domain = "0.0.1";
+    assert(!bs_cookie_applies(&c, &q, 0));
+    url.host = "::1";
+    c.domain = "::1";
+    assert(bs_cookie_applies(&c, &q, 0));
+    c.domain = "1";
+    assert(!bs_cookie_applies(&c, &q, 0));
+    /* Path-match is a segment-aware prefix match. */
+    url.host = "example.test";
+    c.domain = "example.test";
+    c.host_only = BS_COOKIE_TRUE;
+    c.path = "/app";
+    url.path = "/app/page";
+    assert(bs_cookie_applies(&c, &q, 0));
+    url.path = "/app";
+    assert(bs_cookie_applies(&c, &q, 0));
+    url.path = "/app/";
+    assert(bs_cookie_applies(&c, &q, 0));
+    url.path = "/apple";
+    assert(!bs_cookie_applies(&c, &q, 0));
+    url.path = "/application";
+    assert(!bs_cookie_applies(&c, &q, 0));
+    c.path = "/app/";
+    url.path = "/app";
+    assert(!bs_cookie_applies(&c, &q, 0));
+    url.path = "/app/page";
+    assert(bs_cookie_applies(&c, &q, 0));
+    c.path = "/";
+    url.path = "/anything";
+    assert(bs_cookie_applies(&c, &q, 0));
+    c.path = "";
+    url.path = "/app/page";
+    assert(bs_cookie_applies(&c, &q, 0));
+    url.path = "relative";
+    assert(!bs_cookie_applies(&c, &q, 0));
+    c.path = "/";
+    /* Secure cookies require HTTPS; expiry is excluded unless requested. */
+    url.path = "/";
+    url.scheme = "http";
+    c.secure = BS_COOKIE_TRUE;
+    assert(!bs_cookie_applies(&c, &q, 0));
+    url.scheme = "https";
+    assert(bs_cookie_applies(&c, &q, 0));
+    c.secure = BS_COOKIE_FALSE;
+    c.session_only = BS_COOKIE_FALSE;
+    c.has_expiry = true;
+    c.expiry = 100;
+    assert(bs_cookie_applies(&c, &q, 99));
+    assert(!bs_cookie_applies(&c, &q, 100));
+    q.include_expired = true;
+    assert(bs_cookie_applies(&c, &q, 100));
+    q.include_expired = false;
+    c.session_only = BS_COOKIE_TRUE;
+    assert(bs_cookie_applies(&c, &q, 200));
+
+    /* Duplicate resolution: newest creation_utc, then last_accessed, per scope. */
+    json_t *records = json_loads(
+        "["
+        "{\"name\":\"sid\",\"domain\":\"example.test\",\"path\":\"/\",\"context\":\"0\","
+        "\"host_only\":true,\"session_only\":true,\"creation_utc\":100,"
+        "\"last_accessed\":999,\"value\":\"A\"},"
+        "{\"name\":\"sid\",\"domain\":\"example.test\",\"path\":\"/\",\"context\":\"0\","
+        "\"host_only\":true,\"session_only\":true,\"creation_utc\":200,"
+        "\"last_accessed\":1,\"value\":\"B\"},"
+        "{\"name\":\"sid\",\"domain\":\"example.test\",\"path\":\"/\",\"context\":\"0\","
+        "\"host_only\":true,\"session_only\":true,\"creation_utc\":200,"
+        "\"last_accessed\":5,\"value\":\"C\"},"
+        "{\"name\":\"sid\",\"domain\":\"example.test\",\"path\":\"/app\",\"context\":\"0\","
+        "\"host_only\":true,\"session_only\":true,\"creation_utc\":50,\"value\":\"D\"},"
+        "{\"name\":\"sid\",\"domain\":\".example.test\",\"path\":\"/\",\"context\":\"0\","
+        "\"host_only\":false,\"session_only\":true,\"creation_utc\":60,\"value\":\"E\"},"
+        "{\"name\":\"sid\",\"domain\":\"example.test\",\"path\":\"/\",\"context\":\"2\","
+        "\"host_only\":true,\"session_only\":true,\"creation_utc\":70,\"value\":\"F\"},"
+        "{\"name\":\"sid\",\"domain\":\"example.test\",\"path\":\"/\",\"context\":\"0\","
+        "\"host_only\":true,\"session_only\":true,\"creation_utc\":80,"
+        "\"partition\":{\"top_frame_site_key\":\"x\"},\"value\":\"G\"}"
+        "]", 0, NULL);
+    assert(records);
+    url = (bs_url){"https", "example.test", "/app/page"};
+    q = (bs_cookie_query){&url, "0", NULL, false};
+    bs_error e = {0};
+    json_t *selected = bs_cookie_select(records, &q, 0, &e);
+    assert(selected && json_array_size(selected) == 4);
+    const char *order[] = {"D", "E", "G", "C"};
+    for (size_t i = 0; i < 4; ++i)
+        assert(!strcmp(bs_str(json_array_get(selected, i), "value"), order[i]));
+    json_decref(selected);
+    json_decref(records);
+
+    /* Persistent expired and session cookies are distinct. */
+    json_t *lifetimes = json_loads(
+        "[{\"name\":\"persistent\",\"domain\":\"example.test\",\"path\":\"/\","
+        "\"context\":\"0\",\"host_only\":true,\"session_only\":false,\"expires\":5},"
+        "{\"name\":\"session\",\"domain\":\"example.test\",\"path\":\"/\","
+        "\"context\":\"0\",\"host_only\":true,\"session_only\":true,\"expires\":5}]", 0, NULL);
+    assert(lifetimes);
+    q = (bs_cookie_query){&url, "0", NULL, false};
+    selected = bs_cookie_select(lifetimes, &q, 10, &e);
+    assert(selected && json_array_size(selected) == 1);
+    assert(!strcmp(bs_str(json_array_get(selected, 0), "name"), "session"));
+    json_decref(selected);
+    q.include_expired = true;
+    selected = bs_cookie_select(lifetimes, &q, 10, &e);
+    assert(selected && json_array_size(selected) == 2);
+    json_decref(selected);
+    json_decref(lifetimes);
+}
+
 int main(void)
 {
     core();
     boundary();
+    rfc6265();
     session_selection();
     return 0;
 }

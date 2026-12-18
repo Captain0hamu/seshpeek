@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Synthetic-only CLI integration tests; no installed browser profile is read."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import sqlite3
+import shlex
 import shutil
 import struct
 import subprocess
@@ -42,7 +44,8 @@ def fixture(profile, optional=True):
     }]}]}
     (backup / "recovery.jsonlz4").write_bytes(mozlz4(session))
     db = sqlite3.connect(profile / "cookies.sqlite")
-    extras = ", sameSite INTEGER, isPartitionedAttributeSet INTEGER" if optional else ""
+    extras = (", sameSite INTEGER, isPartitionedAttributeSet INTEGER, creationTime INTEGER, "
+              "lastAccessed INTEGER, isSession INTEGER") if optional else ""
     db.execute("CREATE TABLE moz_cookies (host TEXT,path TEXT,name TEXT,value TEXT,"
                "expiry INTEGER,isSecure INTEGER,isHttpOnly INTEGER,originAttributes TEXT" + extras + ")")
     now = int(time.time())
@@ -56,8 +59,12 @@ def fixture(profile, optional=True):
         ("example.test", "/", "expired", "TEST-EXPIRED", now - 3600, 0, 0, ""),
         ("example.test", "/", "sid", "TEST-OTHER-CONTAINER", now + 3600, 0, 0, "^userContextId=2"),
     ]
-    for row in rows:
-        data = row + (0, 0) if optional else row
+    for index, row in enumerate(rows):
+        if optional:
+            stamp = (now + index) * 1_000_000
+            data = row + (0, 0, stamp, stamp, 0)
+        else:
+            data = row
         db.execute("INSERT INTO moz_cookies VALUES (" + ",".join("?" for _ in data) + ")", data)
     db.commit()
     return db
@@ -107,6 +114,179 @@ class CLI(unittest.TestCase):
         self.run_cli("-b", "firefox", "-f", "--url", "https://:TEST-PASSWORD@example.test", code=2)
         self.run_cli("-b", "firefox", "-f", "--url", "https://@example.test", code=2)
         self.run_cli("--", "-af", code=2)
+
+    def insert_cookie(self, name, value, host="example.test", path="/", expiry=None,
+                      secure=0, http_only=0, origin="", same_site=0, partitioned=0,
+                      created=None, accessed=None, session=0):
+        now = int(time.time())
+        if expiry is None:
+            expiry = now + 3600
+        if created is None:
+            created = now * 1_000_000 + 900_000_000
+        if accessed is None:
+            accessed = created
+        self.db.execute("INSERT INTO moz_cookies VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (host, path, name, value, expiry, secure, http_only, origin,
+                         same_site, partitioned, created, accessed, session))
+        self.db.commit()
+
+    def test_rfc6265_scope_expiry_and_include_expired(self):
+        self.insert_cookie("hostonly", "TEST-HOST-ONLY", secure=0)
+        self.insert_cookie("domaincookie", "TEST-DOMAIN-ONLY", host=".example.test", secure=0)
+        self.insert_cookie("secureonly", "TEST-SECURE-ONLY", secure=1)
+        self.insert_cookie("pathcookie", "TEST-PATH-ONLY", path="/app", secure=0)
+        self.insert_cookie("sessiononly", "TEST-SESSION-COOKIE", expiry=0, session=1)
+        self.insert_cookie("iphost", "TEST-IP-HOST", host="127.0.0.1", secure=0)
+        self.insert_cookie("ipdomain", "TEST-IP-DOMAIN", host=".0.0.1", secure=0)
+
+        def names(url, *extra):
+            report = json.loads(self.run_cli(
+                "-b", "firefox", "--profile", str(self.profile), "--url", url,
+                "-ac", "--format", "json", *extra).stdout)
+            return report, {c["name"] for c in report["cookies"]}
+
+        report, found = names("https://sub.example.test/")
+        self.assertEqual(found, {"sessionid", "domaincookie"})
+        report, found = names("http://example.test/app/page")
+        self.assertEqual(found, {"theme", "hostonly", "pathcookie", "domaincookie",
+                                 "sessiononly"})
+        report, found = names("https://example.test/apple")
+        self.assertNotIn("auth_token", found)
+        self.assertNotIn("pathcookie", found)
+        self.assertIn("sessionid", found)
+        report, found = names("https://example.test/app/page")
+        self.assertNotIn("expired", found)
+        session = next(c for c in report["cookies"] if c["name"] == "sessiononly")
+        self.assertTrue(session["session_only"])
+        self.assertIsNone(session["expires"])
+        self.assertIsInstance(session["creation_utc"], float)
+        self.assertIsInstance(session["last_accessed"], float)
+        report, found = names("https://example.test/app/page", "--include-expired")
+        self.assertIn("expired", found)
+        expired = next(c for c in report["cookies"] if c["name"] == "expired")
+        self.assertFalse(expired["session_only"])
+        self.assertIsInstance(expired["expires"], (int, float))
+        self.assertLess(expired["expires"], time.time())
+        session = next(c for c in report["cookies"] if c["name"] == "sessiononly")
+        self.assertTrue(session["session_only"])
+        self.assertIsNone(session["expires"])
+        _, found = names("http://127.0.0.1/")
+        self.assertEqual(found, {"iphost"})
+
+    def test_duplicate_scope_keeps_newest_and_warns(self):
+        now = int(time.time())
+        self.insert_cookie("theme", "TEST-NEWER-THEME", created=(now + 100) * 1_000_000,
+                           accessed=(now + 10) * 1_000_000)
+        self.insert_cookie("theme", "TEST-NEWEST-THEME", created=(now + 100) * 1_000_000,
+                           accessed=(now + 20) * 1_000_000)
+        self.insert_cookie("theme", "TEST-PATH-THEME", path="/app",
+                           created=(now + 50) * 1_000_000)
+        result = self.extract("-ac")
+        report = json.loads(result.stdout)
+        themes = [c for c in report["cookies"] if c["name"] == "theme"]
+        self.assertEqual({(c["path"], c["value"]) for c in themes},
+                         {("/", "TEST-NEWEST-THEME"), ("/app", "TEST-PATH-THEME")})
+        self.assertEqual(report["count"], 5)
+        self.assertIn("warning: duplicate cookie scope", result.stderr)
+        self.assertIn("name=theme", result.stderr)
+        self.assertIn("path=/", result.stderr)
+        for secret in ("TEST-PREFERENCE", "TEST-NEWER-THEME", "TEST-NEWEST-THEME",
+                       "TEST-PATH-THEME"):
+            self.assertNotIn(secret, result.stderr)
+
+    def test_cookie_exports(self):
+        self.insert_cookie("sessiononly", "TEST-SESSION-COOKIE", expiry=0, session=1)
+        report = json.loads(self.extract("-ac").stdout)
+        cookies = {c["name"]: c for c in report["cookies"]}
+        order = [c["name"] for c in report["cookies"]]
+        self.assertEqual(order, ["auth_token", "sessionid", "csrftoken", "theme", "sessiononly"])
+        url = "https://example.test/app/page"
+
+        netscape = self.extract("-ac", "--format", "netscape").stdout
+        lines = [line for line in netscape.splitlines() if line and not line.startswith("# ")]
+        self.assertTrue(netscape.startswith("# Netscape HTTP Cookie File\n"))
+        rows = [line.split("\t") for line in lines]
+        self.assertEqual([r[5] for r in rows], order)
+        by_name = {r[5]: r for r in rows}
+        self.assertEqual(by_name["sessionid"][0], "#HttpOnly_.example.test")
+        self.assertEqual(by_name["sessionid"][1], "TRUE")
+        self.assertEqual(by_name["sessionid"][3], "TRUE")
+        self.assertEqual(by_name["sessionid"][4], str(int(cookies["sessionid"]["expires"])))
+        self.assertEqual(by_name["csrftoken"][0], "example.test")
+        self.assertEqual(by_name["csrftoken"][1], "FALSE")
+        self.assertEqual(by_name["auth_token"][0], "#HttpOnly_example.test")
+        self.assertEqual(by_name["auth_token"][1], "FALSE")
+        self.assertEqual(by_name["auth_token"][2], "/app")
+        self.assertEqual(by_name["sessiononly"][4], "0")
+        self.assertEqual(by_name["sessiononly"][6], "TEST-SESSION-COOKIE")
+        self.assertEqual(sum(1 for r in rows if r[0].startswith("#HttpOnly_")), 2)
+
+        curl = self.extract("-ac", "--format", "curl").stdout
+        tokens = shlex.split(curl)
+        self.assertEqual(tokens[:2], ["curl", "-b"])
+        self.assertEqual(tokens[3], url)
+        header_parts = tokens[2].split("; ")
+        self.assertEqual([p.split("=", 1)[0] for p in header_parts], order)
+        self.assertEqual(dict(p.split("=", 1) for p in header_parts)["theme"],
+                         "TEST-PREFERENCE")
+
+        har = json.loads(self.extract("-ac", "--format", "har").stdout)
+        self.assertEqual(har["log"]["version"], "1.2")
+        self.assertIsInstance(har["log"]["creator"]["name"], str)
+        self.assertTrue(har["log"]["creator"]["name"])
+        self.assertEqual(har["log"]["creator"]["version"], report["tool_version"])
+        self.assertEqual(len(har["log"]["entries"]), 1)
+        entry = har["log"]["entries"][0]
+        self.assertRegex(entry["startedDateTime"],
+                         r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$")
+        self.assertEqual(entry["time"], 0)
+        self.assertEqual(entry["request"]["url"], url)
+        self.assertEqual([c["name"] for c in entry["request"]["cookies"]], order)
+        har_cookies = {c["name"]: c for c in entry["request"]["cookies"]}
+        self.assertEqual(har_cookies["sessionid"]["domain"], ".example.test")
+        self.assertTrue(har_cookies["sessionid"]["httpOnly"])
+        self.assertTrue(har_cookies["sessionid"]["secure"])
+        self.assertRegex(har_cookies["sessionid"]["expires"],
+                         r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.000Z$")
+        self.assertNotIn("expires", har_cookies["sessiononly"])
+        headers = {h["name"]: h["value"] for h in entry["request"]["headers"]}
+        self.assertEqual(headers["Cookie"], tokens[2])
+
+        burp = json.loads(self.extract("-ac", "--format", "burp-json").stdout)
+        self.assertIsInstance(burp, list)
+        burp_by_name = {c["name"]: c for c in burp}
+        self.assertFalse(burp_by_name["sessionid"]["hostOnly"])
+        self.assertTrue(burp_by_name["sessionid"]["httpOnly"])
+        self.assertTrue(burp_by_name["sessionid"]["secure"])
+        self.assertTrue(burp_by_name["theme"]["hostOnly"])
+        self.assertFalse(burp_by_name["theme"]["session"])
+        self.assertIsInstance(burp_by_name["theme"]["expires"], (int, float))
+        self.assertTrue(burp_by_name["sessiononly"]["session"])
+        self.assertIsNone(burp_by_name["sessiononly"]["expires"])
+        self.assertIsNone(burp_by_name["sessiononly"]["expirationDate"])
+        for key in ("name", "value", "domain", "path", "secure", "httpOnly", "hostOnly",
+                    "session", "expirationDate", "expires"):
+            self.assertIn(key, burp_by_name["theme"])
+
+        env = self.extract("-ac", "--format", "env").stdout
+        env_lines = env.splitlines()
+        self.assertEqual(len(env_lines), 5)
+        self.assertEqual(dict(line.split("=", 1) for line in env_lines)["theme"],
+                         "'TEST-PREFERENCE'")
+
+        for fmt in ("netscape", "curl", "har", "burp-json", "env"):
+            with self.subTest(format=fmt):
+                redacted = self.extract("-ac", "--redact", "--format", fmt).stdout
+                for secret in ("TEST-SESSION-ONLY", "TEST-CSRF-ONLY", "TEST-AUTH-ONLY",
+                               "TEST-PREFERENCE", "TEST-SESSION-COOKIE"):
+                    self.assertNotIn(secret, redacted)
+                self.assertIn("[redacted]", redacted)
+
+        self.insert_cookie("bad-name", "TEST-BAD-NAME")
+        invalid = self.run_cli("-b", "firefox", "--profile", str(self.profile),
+                               "--url", url, "-ac", "--format", "env", code=3)
+        self.assertEqual(invalid.stdout, "")
+        self.assertIn("environment variable", invalid.stderr)
 
     def test_all_cookie_scope(self):
         report = json.loads(self.extract("-ac").stdout)
@@ -224,14 +404,22 @@ class CLI(unittest.TestCase):
         self.db = sqlite3.connect(self.profile / "cookies.sqlite")
         self.db.execute("PRAGMA locking_mode=EXCLUSIVE")
         self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.execute("INSERT INTO moz_cookies VALUES (?,?,?,?,?,?,?,?,?,?)",
-            ("example.test", "/", "sid", "TEST-WAL", int(time.time())+3600, 0, 1, "", 0, 0))
+        self.db.execute("INSERT INTO moz_cookies VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            ("example.test", "/", "sid", "TEST-WAL", int(time.time())+3600, 0, 1, "",
+             0, 0, int(time.time())*1_000_000, int(time.time())*1_000_000, 0))
         self.db.commit()
-        before = (self.profile / "cookies.sqlite").read_bytes()
+        def snapshot():
+            return {p.name: (p.stat().st_ino, p.stat().st_mtime_ns, p.stat().st_size,
+                             p.stat().st_mode & 0o777,
+                             hashlib.sha256(p.read_bytes()).hexdigest())
+                    for p in self.profile.iterdir() if p.is_file()}
+        before = snapshot()
         report = json.loads(self.extract("-ac").stdout)
         self.assertIn("TEST-WAL", json.dumps(report))
-        self.assertEqual(before, (self.profile / "cookies.sqlite").read_bytes())
         self.assertIn("copy", json.dumps(report["source"]).lower())
+        for fmt in ("netscape", "curl", "har", "burp-json", "env"):
+            self.extract("-ac", "--format", fmt)
+        self.assertEqual(before, snapshot())
 
     def test_malformed_session_and_invalid_rules(self):
         backup = self.profile / "sessionstore-backups/recovery.jsonlz4"
@@ -295,8 +483,9 @@ class CLI(unittest.TestCase):
         for name, path in (("sid", "/"), ("sid", "/app"),
                            ("__Secure-authjs.session-token.0", "/"),
                            ("__Secure-authjs.session-token.2", "/")):
-            self.db.execute("INSERT INTO moz_cookies VALUES (?,?,?,?,?,?,?,?,?,?)",
-                ("example.test", path, name, "TEST-CHUNK", now, 1, 1, "", 0, 0))
+            self.db.execute("INSERT INTO moz_cookies VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("example.test", path, name, "TEST-CHUNK", now, 1, 1, "",
+                 0, 0, int(time.time())*1_000_000, int(time.time())*1_000_000, 0))
         self.db.commit()
         report = json.loads(self.extract("-sf").stdout)
         warnings = json.dumps([g["warnings"] for g in report["sessions"]])
