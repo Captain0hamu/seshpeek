@@ -27,10 +27,10 @@ FLAGS = {
     "fetch", "all", "cookie", "session", "browser", "profile", "tab", "url",
     "context", "top-level-site", "instance", "backend", "format", "output",
     "redact", "binary", "patterns", "headless", "temporary", "timeout-ms",
-    "help", "version", "key-store", "json", "color", "pick", "name",
+    "help", "version", "key-store", "json", "color", "details", "pick", "name",
     "include-expired", "verify", "diff", "min-score", "relaunch",
 }
-SHORT = {"-f", "-a", "-c", "-s", "-b", "-h", "-v"}
+SHORT = {"-f", "-a", "-c", "-s", "-b", "-d", "-h", "-v"}
 ROOT = {"profiles", "tabs", "urls", "session", "cookies", "extract", "help",
         "doctor", "completion", "browser", "tui", "storage", "sessions",
         "passwords", "artifacts"}
@@ -291,6 +291,16 @@ class CompletionTests(unittest.TestCase):
                 self.assertEqual(self.candidates(option, value, "--bro"), ["--browser"])
         self.assertFalse(marker.exists())
         self.assertFalse(self.marker.exists())
+
+    def test_multi_command_segments_and_details(self):
+        self.assertIn("--details", self.candidates("--d"))
+        self.assertIn("-d", self.candidates("-"))
+        self.assertEqual(self.candidates("tabs", "u"), ["urls"])
+        self.assertEqual(self.candidates("tabs", "--", "u"), ["urls"])
+        self.assertEqual(set(self.candidates("tabs", "--", "")), ROOT)
+        self.assertEqual(self.candidates("tabs", "--", "urls", "--js"), ["--json"])
+        self.assertEqual(self.candidates("tabs", "--", "--json"), [])
+        self.assertEqual(self.candidates("help", "tabs", "u"), ["urls"])
 
     def test_unknown_shell(self):
         result = subprocess.run([str(BINARY), "completion", "invalid"], env=self.env,

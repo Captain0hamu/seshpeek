@@ -5,6 +5,7 @@ import email.utils
 import http.server
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sqlite3
@@ -148,6 +149,69 @@ class Extended(unittest.TestCase):
                                 capture_output=True, text=True, timeout=30)
         self.assertEqual(result.returncode, code, (args, result.stderr[:300]))
         return result
+
+    def test_human_renderers_and_details(self):
+        profile = self.root / "ff-human"
+        origin = profile / "storage" / "default" / "https+++example.test"
+        (origin / "ls").mkdir(parents=True)
+        db = sqlite3.connect(origin / "ls" / "data.sqlite")
+        db.execute("CREATE TABLE data (key TEXT PRIMARY KEY, value BLOB, utf16 INTEGER, compressed INTEGER)")
+        db.execute("INSERT INTO data VALUES (?,?,?,?)", ("token", "synthetic-value", 0, 0))
+        db.commit(); db.close()
+        env = dict(self.env, TERM="xterm")
+        default = self.command("storage", "https://example.test/", "-b", "firefox",
+                               "--profile", str(profile), "--color", "always", env=env).stdout
+        plain = re.sub(r"\x1b\[[0-9;]*m", "", default)
+        self.assertIn("Storage (1)", plain)
+        self.assertIn("Origin: https://example.test", plain)
+        self.assertIn("Key: token  Value: synthetic-value", plain)
+        self.assertIn("\x1b[1;36mOrigin", default)
+        self.assertNotIn("Source: storage/", plain)
+        details = self.command("storage", "https://example.test/", "-b", "firefox",
+                               "--profile", str(profile), "--details", "--color", "never",
+                               env=env).stdout
+        self.assertIn("Source: storage/", details)
+        self.assertIn("Profile:", details)
+        # Passwords renderer shows value and decryption status; --redact hides username/realm.
+        cp = self.root / "chrome-human"; cp.mkdir()
+        db = sqlite3.connect(cp / "Login Data")
+        db.execute("CREATE TABLE logins (origin_url TEXT, username_value TEXT, password_value BLOB, signon_realm TEXT)")
+        db.execute("INSERT INTO logins VALUES (?,?,?,?)",
+                   ("https://example.test/", "alice", b"plain-password", "https://example.test/"))
+        db.commit(); db.close()
+        text = self.command("passwords", "https://example.test/", "-b", "chrome",
+                            "--profile", str(cp), "--color", "never", env=env).stdout
+        self.assertIn("Username: alice", text)
+        self.assertIn("Password: plain-password", text)
+        self.assertIn("Decryption: plaintext", text)
+        redacted = self.command("passwords", "https://example.test/", "-b", "chrome",
+                                "--profile", str(cp), "--redact", "--color", "never",
+                                env=env).stdout
+        for secret in ("alice", "plain-password", str(cp)):
+            self.assertNotIn(secret, redacted)
+        # Artifacts renderer shows type/path/value/score and JWT details under --details.
+        work = self.root / "work-human"; work.mkdir()
+        token_jwt = jwt({"exp": 4102444800, "sub": "synthetic-user"})
+        (work / ".env").write_text('JWT_TOKEN="' + token_jwt + '"\n')
+        artifacts = self.command("artifacts", "--color", "never", cwd=work, env=env).stdout
+        self.assertIn("Artifact candidates (1)", artifacts)
+        self.assertIn("Format: jwt", artifacts)
+        self.assertIn("Score:", artifacts)
+        self.assertIn("JWT: decoded (signature not verified)", artifacts)
+        artifact_details = self.command("artifacts", "--details", "--color", "never",
+                                        cwd=work, env=env).stdout
+        self.assertIn("sub: synthetic-user", artifact_details)
+        # Sessions renderer uses the compact tab fields.
+        profile_sessions = self.root / "ff-sessions"
+        backup = profile_sessions / "sessionstore-backups"; backup.mkdir(parents=True)
+        (backup / "recovery.jsonlz4").write_bytes(mozlz4(json.dumps({"windows": [{"tabs": [{
+            "entries": [{"url": "https://example.test/session", "title": "Synthetic"}],
+            "index": 1, "userContextId": 0}]}]}).encode()))
+        sessions = self.command("sessions", "-b", "firefox", "--profile", str(profile_sessions),
+                                "--color", "never", env=env).stdout
+        self.assertIn("Sessions (1)", sessions)
+        self.assertIn("URL: https://example.test/session", sessions)
+        self.assertIn("(saved snapshot; may be stale)", sessions)
 
     def test_chrome_leveldb_storage_and_corruption(self):
         profile = self.root / "chrome"

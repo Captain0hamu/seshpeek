@@ -163,6 +163,87 @@ class UX(unittest.TestCase):
             self.assertIn("extract -b BROWSER --url URL -f [-c] [-s]", text)
             self.assertIn("extract -b BROWSER --tab ID -a [-c] [-s]", text)
 
+    def test_multi_command_and_separator(self):
+        tabs = self.command("tabs", "--color", "never").stdout
+        urls = self.command("urls", "--color", "never").stdout
+        for args in (("tabs", "urls"), ("tabs", "--", "urls")):
+            with self.subTest(args=args):
+                self.assertEqual(self.command(*args, "--color", "never").stdout, tabs + urls)
+        both = self.command("tabs", "urls", "--json").stdout
+        decoder = json.JSONDecoder()
+        first, end = decoder.raw_decode(both)
+        second, end2 = decoder.raw_decode(both[end:].lstrip())
+        self.assertEqual(first, json.loads(self.command("tabs", "--json").stdout))
+        self.assertEqual(second, json.loads(self.command("urls", "--json").stdout))
+        self.assertEqual(both[end:].lstrip()[end2:].strip(), "")
+        # Global options propagate; local options bind to their own command.
+        report = self.command("tabs", "urls", "--json", "--redact").stdout
+        self.assertNotIn(URL, report)
+        self.assertEqual(self.run_cli("tabs", "urls", "--profile", str(self.profile),
+                                      "--color", "never").stdout, tabs + urls)
+        # Local --tab on the first command does not leak to the second.
+        tab = json.loads(self.command("tabs", "--json").stdout)[0]
+        text = self.run_cli("urls", "--tab", tab["ref"], "urls", "--profile",
+                            str(self.profile), "--color", "never").stdout
+        self.assertEqual(text.splitlines(), [URL + "?private=TEST-QUERY", URL + "?private=TEST-QUERY"])
+        # help accepts several commands and preserves each usage.
+        multi = self.run_cli("help", "tabs", "urls").stdout
+        self.assertIn("Usage: seshpeek tabs", multi)
+        self.assertIn("Usage: seshpeek urls", multi)
+        # Validation happens before any segment executes.
+        failed = self.command("tabs", "cookies", code=2)
+        self.assertEqual(failed.stdout, "")
+        self.assertIn("Target required", failed.stderr)
+        self.assertEqual(self.command("tabs", "--", "--json", code=2).stdout, "")
+        self.assertEqual(self.run_cli("--", "tabs", "urls", code=2).stdout, "")
+
+    def test_details_and_human_palette(self):
+        default = self.command("tabs", "--color", "always").stdout
+        details = self.command("tabs", "--color", "always", "--details").stdout
+        self.assertRegex(default, ANSI)
+        self.assertRegex(details, ANSI)
+        self.assertIn("Ref", default)
+        self.assertIn("Context", default)
+        self.assertIn("Title", default)
+        self.assertIn("URL", default)
+        self.assertNotIn("Snapshot generation", default)
+        self.assertNotIn("ID:", default)
+        self.assertIn("Snapshot generation", details)
+        self.assertIn("  ID", ANSI.sub("", details))
+        # Distinct semantic colors: heading, label, ref, title, URL.
+        for style in (r"\x1b\[1;34m", r"\x1b\[1;36m", r"\x1b\[1;35m", r"\x1b\[1;37m",
+                      r"\x1b\[32m"):
+            self.assertRegex(default, style)
+        cookies = self.command("cookies", URL, "--color", "always").stdout
+        cookie_plain = ANSI.sub("", cookies)
+        self.assertRegex(cookies, r"\x1b\[1;33mTEST-SESSION-ONLY")
+        self.assertRegex(cookies, r"\x1b\[1;32mSecure")
+        self.assertIn("Name:", cookie_plain)
+        self.assertIn("Domain:", cookie_plain)
+        self.assertIn("Path:", cookie_plain)
+        self.assertIn("Value:", cookie_plain)
+        self.assertIn("Expiry", cookie_plain)
+        self.assertIn("Flags", cookie_plain)
+        self.assertNotIn("Creation UTC", cookie_plain)
+        self.assertIn("Creation UTC", self.command("cookies", URL, "--details",
+                                                   "--color", "never").stdout)
+        # ANSI-free when color is disabled or output is not a terminal.
+        self.assertNotIn("\x1b", self.command("cookies", URL, "--color", "never").stdout)
+
+    def test_redaction_covers_recon_fields(self):
+        self.db.execute("UPDATE moz_cookies SET value=? WHERE name='sessionid'",
+                        ("TEST-ESC\x1b]0;BAD\x07",))
+        self.db.commit()
+        for args in (("tabs",), ("urls",), ("cookies", URL), ("session", URL)):
+            text = self.command(*args, "--redact", "--color", "never").stdout
+            for secret in (*SECRETS, "TEST-PREFERENCE", "TEST-ESC", str(self.profile), URL):
+                self.assertNotIn(secret, text, (args, text))
+        # Doctor is no longer forced redacted; --redact still works.
+        plain = self.command("doctor", "-b", "firefox", "--color", "never").stdout
+        self.assertIn(str(self.profile), plain)
+        redacted = self.command("doctor", "-b", "firefox", "--redact", "--color", "never").stdout
+        self.assertNotIn(str(self.profile), redacted)
+
     def test_presets_and_legacy_envelopes(self):
         for command, flags, key, count in (("session", "-sf", "sessions", 3),
                                            ("cookies", "-ac", "cookies", 4)):
