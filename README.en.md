@@ -48,6 +48,9 @@ After cloning, try it without a real profile (Nix):
 - **Automate:** choose readable terminal output, JSON, or NDJSON.
 
 ```bash
+seshpeek tabs urls
+seshpeek tabs --details
+seshpeek help tabs urls
 seshpeek tabs
 seshpeek urls
 seshpeek sessions

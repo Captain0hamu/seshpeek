@@ -47,6 +47,9 @@ Nix向けの実profileを使わないテスト用:
 - **スクリプトへつなぐ** — 人向けの表示と JSON / NDJSON を用途で選ぶ。
 
 ```bash
+seshpeek tabs urls
+seshpeek tabs --details
+seshpeek help tabs urls
 seshpeek tabs
 seshpeek urls
 seshpeek sessions
