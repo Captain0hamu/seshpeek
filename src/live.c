@@ -1,5 +1,6 @@
 #include "bsess.h"
 #include "bsess_process.h"
+#include "bsess_ws.h"
 
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -30,9 +31,7 @@ typedef struct {
 } instance;
 
 typedef struct {
-    int fd;
-    CURL *curl;
-    double deadline;
+    bs_ws socket;
     unsigned next_id;
 } wire;
 typedef struct {
@@ -42,6 +41,11 @@ typedef struct {
 } buffer;
 static volatile sig_atomic_t cancelled;
 static volatile sig_atomic_t guardian_stop;
+
+static char *chrome_endpoint(const char *profile);
+static bool sleep_start(double deadline);
+static bool google_chrome_binary(const char *binary, double deadline, bs_error *e);
+static unsigned free_port(bs_error *e);
 
 /* Unlike the public convenience helper, protocol fields distinguish absent
  * strings from empty strings. All required fields are checked before use. */
@@ -392,262 +396,29 @@ static json_t *http_json(const char *url, const char *method, json_t *body, doub
 
 static void wire_close(wire *w)
 {
-    if (w->curl)
-        curl_easy_cleanup(w->curl);
-    w->curl = NULL;
-    w->fd = -1;
-}
-
-static bool curl_has_websocket(void)
-{
-    const curl_version_info_data *cv = curl_version_info(CURLVERSION_NOW);
-    if (cv && cv->protocols)
-        for (const char *const *p = cv->protocols; *p; ++p)
-            if (!strcmp(*p, "ws"))
-                return true;
-    return false;
-}
-
-typedef struct {
-    char expected[32];
-    bool upgrade, connection, accepted;
-    unsigned accept_count;
-} handshake;
-
-static bool header_token(const char *text, size_t length, const char *wanted)
-{
-    while (length) {
-        const char *end = memchr(text, ',', length);
-        size_t n = end ? (size_t)(end - text) : length;
-        size_t consume = n + (end ? 1u : 0u);
-        while (n && isspace((unsigned char)*text)) {
-            text++;
-            n--;
-        }
-        while (n && isspace((unsigned char)text[n - 1]))
-            n--;
-        if (strlen(wanted) == n && !strncasecmp(text, wanted, n))
-            return true;
-        /* Advance relative to the original segment, including leading spaces. */
-        if (!end)
-            break;
-        length -= consume;
-        text = end + 1;
-    }
-    return false;
-}
-
-static size_t websocket_headers(char *line, size_t a, size_t b, void *opaque)
-{
-    handshake *h = opaque;
-    if (a && b > SIZE_MAX / a)
-        return 0;
-    size_t n = a * b;
-    if (n > 8192)
-        return 0;
-    if (n >= 5 && !strncasecmp(line, "HTTP/", 5)) {
-        h->upgrade = h->connection = h->accepted = false;
-        h->accept_count = 0;
-        return n;
-    }
-    char *colon = memchr(line, ':', n);
-    if (!colon)
-        return n;
-    size_t key_size = (size_t)(colon - line);
-    const char *value = colon + 1;
-    size_t length = n - key_size - 1;
-    while (length && isspace((unsigned char)*value)) {
-        value++;
-        length--;
-    }
-    while (length && isspace((unsigned char)value[length - 1]))
-        length--;
-    if (key_size == 20 && !strncasecmp(line, "Sec-WebSocket-Accept", 20)) {
-        h->accept_count++;
-        h->accepted =
-            length == strlen(h->expected) && CRYPTO_memcmp(value, h->expected, length) == 0;
-    } else if (key_size == 7 && !strncasecmp(line, "Upgrade", 7)) {
-        h->upgrade = header_token(value, length, "websocket");
-    } else if (key_size == 10 && !strncasecmp(line, "Connection", 10)) {
-        h->connection |= header_token(value, length, "Upgrade");
-    }
-    return n;
+    bs_ws_close(&w->socket);
+    w->next_id = 0;
 }
 
 static bool wire_open(wire *w, const char *url, double deadline, bs_error *e)
 {
     memset(w, 0, sizeof(*w));
-    w->fd = -1;
-    w->deadline = deadline;
-    unsigned port;
-    const char *path;
-    if (!loopback_url(url, true, &port, &path)) {
-        bs_fail(e, BS_PERMISSION, "Managed WebSocket must use 127.0.0.1 and a local port");
+    bs_ws_init(&w->socket);
+    if (!bs_ws_connect(&w->socket, url, &cancelled, deadline, e)) {
+        wire_close(w);
         return false;
     }
-    (void)port;
-    (void)path;
-    if (!curl_has_websocket()) {
-        bs_fail(e, BS_UNSUPPORTED,
-                "libcurl lacks WebSocket support; rebuild with a WebSocket-enabled libcurl "
-                "(see the build instructions in README.md)");
-        return false;
-    }
-    /* curl's WebSocket transport is not an RFC6455 Accept verifier in every
-     * supported build. Own the nonce and verify the complete HTTP upgrade. */
-    unsigned char nonce[16], digest[EVP_MAX_MD_SIZE];
-    unsigned digest_size = 0;
-    unsigned char key[32];
-    handshake h = {0};
-    char challenge[128], key_header[80];
-    if (!bs_process_random_bytes(nonce, sizeof nonce) || EVP_EncodeBlock(key, nonce, 16) != 24) {
-        bs_fail(e, BS_IO, "Cannot generate WebSocket handshake nonce");
-        return false;
-    }
-    snprintf(challenge, sizeof challenge, "%s258EAFA5-E914-47DA-95CA-C5AB0DC85B11", key);
-    if (EVP_Digest(challenge, strlen(challenge), digest, &digest_size, EVP_sha1(), NULL) != 1 ||
-        digest_size != 20 || EVP_EncodeBlock((unsigned char *)h.expected, digest, 20) != 28) {
-        bs_fail(e, BS_UNSUPPORTED, "RFC6455 handshake digest is unavailable");
-        return false;
-    }
-    snprintf(key_header, sizeof key_header, "Sec-WebSocket-Key: %s", key);
-    struct curl_slist *headers = curl_slist_append(NULL, key_header);
-    if (!headers) {
-        bs_fail(e, BS_IO, "Cannot allocate WebSocket headers");
-        return false;
-    }
-    double left = deadline - bs_now();
-    if (left <= 0 || cancelled) {
-        bs_fail(e, BS_BUSY, "WebSocket connection timed out or interrupted");
-        curl_slist_free_all(headers);
-        return false;
-    }
-    w->curl = curl_easy_init();
-    if (!w->curl) {
-        bs_fail(e, BS_IO, "Cannot initialize libcurl WebSocket");
-        curl_slist_free_all(headers);
-        return false;
-    }
-    curl_easy_setopt(w->curl, CURLOPT_URL, url);
-    curl_easy_setopt(w->curl, CURLOPT_PROXY, "");
-    curl_easy_setopt(w->curl, CURLOPT_PROTOCOLS_STR, "ws");
-    curl_easy_setopt(w->curl, CURLOPT_FOLLOWLOCATION, 0L);
-    curl_easy_setopt(w->curl, CURLOPT_CONNECT_ONLY, 2L);
-    curl_easy_setopt(w->curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(w->curl, CURLOPT_TIMEOUT_MS, (long)(left * 1000.0) + 1L);
-    curl_easy_setopt(w->curl, CURLOPT_XFERINFOFUNCTION, http_progress);
-    curl_easy_setopt(w->curl, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(w->curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(w->curl, CURLOPT_HEADERFUNCTION, websocket_headers);
-    curl_easy_setopt(w->curl, CURLOPT_HEADERDATA, &h);
-    if (curl_easy_perform(w->curl) != CURLE_OK)
-        goto failed;
-    long status = 0;
-    curl_easy_getinfo(w->curl, CURLINFO_RESPONSE_CODE, &status);
-    if (status != 101 || !h.upgrade || !h.connection || !h.accepted || h.accept_count != 1) {
-        bs_fail(e, BS_PROTOCOL, "Invalid RFC6455 WebSocket upgrade response");
-        goto failed;
-    }
-    curl_easy_setopt(w->curl, CURLOPT_HTTPHEADER, NULL);
-    curl_easy_setopt(w->curl, CURLOPT_HEADERFUNCTION, NULL);
-    curl_easy_setopt(w->curl, CURLOPT_HEADERDATA, NULL);
-    curl_slist_free_all(headers);
-    headers = NULL;
-    curl_socket_t fd = CURL_SOCKET_BAD;
-    if (curl_easy_getinfo(w->curl, CURLINFO_ACTIVESOCKET, &fd) != CURLE_OK || fd == CURL_SOCKET_BAD)
-        goto failed;
-    w->fd = (int)fd;
     return true;
-failed:
-    curl_slist_free_all(headers);
-    wire_close(w);
-    if (!e->code)
-        bs_fail(e, BS_PROTOCOL, "Managed WebSocket handshake failed");
-    return false;
 }
 
 static bool wire_send(wire *w, unsigned opcode, const void *data, size_t n, bs_error *e)
 {
-    if (n > BS_LIMIT) {
-        bs_fail(e, BS_PROTOCOL, "WebSocket payload exceeds BS_LIMIT");
-        return false;
-    }
-    const unsigned char *p = data;
-    for (size_t off = 0; off < n;) {
-        if (cancelled || bs_now() >= w->deadline) {
-            bs_fail(e, BS_BUSY, "WebSocket send interrupted or timed out");
-            return false;
-        }
-        size_t sent = 0;
-        CURLcode rc = curl_ws_send(w->curl, p + off, n - off, &sent, 0,
-                                   opcode == 1 ? CURLWS_TEXT : CURLWS_PONG);
-        off += sent;
-        if (rc != CURLE_OK && rc != CURLE_AGAIN) {
-            bs_fail(e, BS_PROTOCOL, "libcurl WebSocket send failed: %s", curl_easy_strerror(rc));
-            return false;
-        }
-        if (rc == CURLE_AGAIN && !wait_fd(w->fd, POLLOUT, w->deadline, e))
-            return false;
-    }
-    return true;
+    return bs_ws_send(&w->socket, opcode, data, n, e);
 }
 
 static json_t *wire_read(wire *w, bs_error *e)
 {
-    buffer message = {0};
-    for (;;) {
-        unsigned char chunk[16384];
-        size_t n = 0;
-        const struct curl_ws_frame *meta = NULL;
-        if (cancelled || bs_now() >= w->deadline) {
-            bs_fail(e, BS_BUSY, "WebSocket receive interrupted or timed out");
-            goto fail;
-        }
-        CURLcode rc = curl_ws_recv(w->curl, chunk, sizeof(chunk), &n, &meta);
-        if (rc == CURLE_AGAIN) {
-            if (!wait_fd(w->fd, POLLIN, w->deadline, e))
-                goto fail;
-            continue;
-        }
-        if (rc != CURLE_OK || !meta) {
-            bs_fail(e, BS_PROTOCOL, "libcurl WebSocket receive failed: %s", curl_easy_strerror(rc));
-            goto fail;
-        }
-        if (meta->flags & CURLWS_CLOSE) {
-            bs_fail(e, BS_PROTOCOL, "Managed WebSocket closed");
-            goto fail;
-        }
-        /* libcurl automatically responds to ping; neither ping nor pong is JSON. */
-        if (meta->flags & (CURLWS_PING | CURLWS_PONG))
-            continue;
-        if (!(meta->flags & CURLWS_TEXT) || n > BS_LIMIT - message.size || meta->bytesleft < 0 ||
-            (uint64_t)meta->bytesleft > BS_LIMIT - message.size - n)
-            goto invalid;
-        char *p = realloc(message.data, message.size + n + 1);
-        if (!p) {
-            bs_fail(e, BS_IO, "Cannot allocate WebSocket message");
-            goto fail;
-        }
-        message.data = p;
-        memcpy(p + message.size, chunk, n);
-        message.size += n;
-        p[message.size] = '\0';
-        if (!meta->bytesleft && !(meta->flags & CURLWS_CONT)) {
-            json_error_t je;
-            json_t *result = json_loadb(p, message.size, JSON_REJECT_DUPLICATES, &je);
-            free(p);
-            if (json_is_object(result))
-                return result;
-            json_decref(result);
-            bs_fail(e, BS_PROTOCOL, "Invalid protocol JSON message");
-            return NULL;
-        }
-    }
-invalid:
-    bs_fail(e, BS_PROTOCOL, "Invalid or oversized WebSocket frame");
-fail:
-    free(message.data);
-    return NULL;
+    return bs_ws_read_json(&w->socket, e);
 }
 
 static json_t *rpc(wire *w, const char *method, json_t *params, const char *session, bs_error *e)
@@ -778,7 +549,7 @@ json_t *bs_live_tabs(const bs_options *o, bs_error *e)
     signals sig;
     signals_begin(&sig);
     instance i = {0};
-    wire w = {.fd = -1};
+    wire w = {0};
     json_t *out = NULL;
     if (open_instance(&i, &w, o, e)) {
         out = tabs_on(&i, &w, e);
@@ -858,9 +629,8 @@ static json_t *source_for(instance *i)
     json_t *s = json_pack("{s:s,s:s,s:s,s:b,s:b,s:s,s:s,s:s}", "backend", "live", "browser",
                           protocol_string(i->meta, "browser"), "protocol",
                           chrome ? "CDP" : "WebDriver BiDi", "live", 1, "stale", 0, "instance",
-                          protocol_string(i->meta, "instance"), "websocket_transport", "libcurl-ws",
+                          protocol_string(i->meta, "instance"), "websocket_transport", "builtin-rfc6455",
                           "validation", "not_performed");
-    json_object_set_new(s, "curl_websocket_available", json_boolean(curl_has_websocket()));
     json_t *version = json_object_get(i->meta, chrome ? "runtime_version" : "capabilities");
     if (chrome) {
         json_t *public_version = json_object();
@@ -879,10 +649,10 @@ static json_t *source_for(instance *i)
         json_object_set_new(s, "runtime_version", public_version);
     }
     json_object_set_new(s, "capabilities",
-                        json_pack("{s:b,s:b,s:b,s:b}", "tabs", 1, "scoped_cookies", 1,
-                                  "offline_profiles", 0, "server_validation", 0));
+                        json_pack("{s:b,s:b,s:b,s:b,s:b}", "tabs", 1, "scoped_cookies", 1,
+                                  "web_storage", 1, "offline_profiles", 0, "server_validation", 0));
     json_object_set_new(s, "excluded_sources",
-                        json_pack("[s,s,s]", "DOM", "web_storage", "authorization_headers"));
+                        json_pack("[s,s]", "DOM", "authorization_headers"));
     json_object_set_new(
         s, "limitations",
         json_pack(
@@ -1025,7 +795,7 @@ json_t *bs_live_cookies(const bs_options *o, const char *url, json_t **source, b
     signals sig;
     signals_begin(&sig);
     instance i = {0};
-    wire w = {.fd = -1};
+    wire w = {0};
     json_t *tabs = NULL, *out = NULL, *result = NULL;
     bs_tab_batch metadata = {0};
     char *session = NULL;
@@ -1111,7 +881,7 @@ json_t *bs_live_cookies(const bs_options *o, const char *url, json_t **source, b
         json_t *cookie =
             normalize_cookie(c, chrome, context, json_object_get(result, "partitionKey"));
         bs_cookie_metadata view = bs_cookie_decode(cookie);
-        bs_cookie_query query = {&parsed, o->context, NULL};
+        bs_cookie_query query = {&parsed, o->context, NULL, o->include_expired};
         if (bs_cookie_applies(&view, &query, (double)time(NULL)))
             json_array_append(out, cookie);
         json_decref(cookie);
@@ -1150,20 +920,1041 @@ done:
     return out;
 }
 
+
+static const char *live_storage_script =
+    "(async () => {"
+    "const out={local_storage:[],indexeddb:[],error:null};"
+    "try{out.local_storage=Object.entries(localStorage);"
+    "const dbs=await indexedDB.databases();"
+    "for(const info of dbs){const name=info.name||'';"
+    "const db=await new Promise((resolve,reject)=>{const r=indexedDB.open(name);"
+    "r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error||new Error('open'));});"
+    "const stores={};"
+    "for(const storeName of Array.from(db.objectStoreNames)){"
+    "const tx=db.transaction(storeName,'readonly');"
+    "const req=tx.objectStore(storeName).getAll();"
+    "const values=await new Promise((resolve,reject)=>{req.onsuccess=()=>resolve(req.result);"
+    "req.onerror=()=>reject(req.error||new Error('getAll'));});"
+    "stores[storeName]=values;}"
+    "out.indexeddb.push({name:name,version:db.version,stores:stores});db.close();}"
+    "}catch(e){out.error=String(e);}"
+    "return JSON.stringify(out);})()";
+
+static bool add_live_storage_records(json_t *out, const char *context, const char *origin,
+                                     const char *protocol, const char *tab,
+                                     const json_t *payload, bs_error *e)
+{
+    json_t *local = json_object_get(payload, "local_storage");
+    if (local && json_is_array(local)) {
+        size_t i;
+        json_t *entry;
+        json_array_foreach(local, i, entry)
+        {
+            if (!json_is_array(entry) || json_array_size(entry) != 2 ||
+                !json_is_string(json_array_get(entry, 0)) ||
+                !json_is_string(json_array_get(entry, 1)))
+                continue;
+            json_t *record = json_pack(
+                "{s:s,s:s,s:s,s:s,s:s,s:O,s:O,s:s,s:s,s:s}", "browser", "live-browser",
+                "backend", "live", "origin", origin, "origin_scope", origin, "area",
+                "localStorage", "key", json_array_get(entry, 0), "value",
+                json_array_get(entry, 1), "context", context, "protocol", protocol, "tab", tab);
+            if (!record)
+                continue;
+            json_object_set_new(record, "persisted_only", json_false());
+            json_object_set_new(record, "source", json_string("live DOM localStorage"));
+            if (json_array_append_new(out, record)) {
+                json_decref(record);
+                bs_fail(e, BS_IO, "Cannot retain live storage record");
+                return false;
+            }
+        }
+    }
+    json_t *idb = json_object_get(payload, "indexeddb");
+    if (idb && json_is_array(idb)) {
+        size_t i;
+        json_t *database;
+        json_array_foreach(idb, i, database)
+        {
+            const char *database_name = bs_str(database, "name");
+            json_t *stores = json_object_get(database, "stores");
+            if (!json_is_object(stores))
+                continue;
+            const char *store_name;
+            json_t *values;
+            json_object_foreach(stores, store_name, values)
+            {
+                if (!json_is_array(values))
+                    continue;
+                size_t vi;
+                json_t *value;
+                json_array_foreach(values, vi, value)
+                {
+                    char key[256];
+                    snprintf(key, sizeof key, "%s#%zu", store_name, vi);
+                    json_t *record = json_pack(
+                        "{s:s,s:s,s:s,s:s,s:s,s:s,s:O,s:s,s:s}", "backend", "live", "origin",
+                        origin, "area", "indexeddb", "database", database_name, "store",
+                        store_name, "key", key, "value", value, "context", context, "protocol",
+                        protocol);
+                    if (!record)
+                        continue;
+                    json_object_set_new(record, "tab", json_string(tab));
+                    json_object_set_new(record, "persisted_only", json_false());
+                    json_object_set_new(record, "source",
+                                        json_string("live IndexedDB getAll (structured value preserved)"));
+                    if (json_array_append_new(out, record)) {
+                        json_decref(record);
+                        bs_fail(e, BS_IO, "Cannot retain live IndexedDB record");
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+json_t *bs_live_storage(const bs_options *o, const char *url, json_t **source, bs_error *e)
+{
+    if (source)
+        *source = NULL;
+    signals sig;
+    signals_begin(&sig);
+    instance i = {0};
+    wire w = {0};
+    json_t *tabs = NULL, *out = NULL, *result = NULL;
+    bs_tab_batch metadata = {0};
+    char *session = NULL;
+    bs_url parsed = {0};
+    char *origin = NULL;
+    char *saved_error = NULL;
+    if (!open_instance(&i, &w, o, e))
+        goto done;
+    bool chrome = !strcmp(protocol_string(i.meta, "browser"), "chrome");
+    tabs = tabs_on(&i, &w, e);
+    if (!tabs)
+        goto done;
+    if (!bs_tab_batch_decode(tabs, &metadata, e)) {
+        if (e->code == BS_SOURCE)
+            e->code = BS_PROTOCOL;
+        goto done;
+    }
+    bs_tab_selection selected = bs_tab_select(
+        metadata.items, metadata.count,
+        &(bs_tab_query){.id = o->tab, .url = url, .context = o->context});
+    if (selected.status == BS_TAB_AMBIGUOUS) {
+        bs_fail(e, BS_USAGE, "Live URL matches multiple tabs; specify --tab");
+        goto done;
+    }
+    if (selected.status != BS_TAB_OK) {
+        bs_fail(e, BS_SOURCE, "No live tab matches the requested tab, URL and context");
+        goto done;
+    }
+    const bs_tab_metadata binding = metadata.items[selected.index];
+    if (!bs_tab_binding_usable(&binding)) {
+        bs_fail(e, BS_PROTOCOL, "Browser returned an incomplete tab");
+        goto done;
+    }
+    const char *id = binding.id, *scope_url = binding.url, *context = binding.context;
+    if (!bs_url_parse(scope_url, &parsed, e))
+        goto done;
+    {
+        const char *marker = strstr(scope_url, "://");
+        const char *authority = marker ? marker + 3 : NULL;
+        const char *end = authority ? authority + strlen(authority) : NULL;
+        if (authority) {
+            const char *slash = strchr(authority, '/');
+            const char *query = strchr(authority, '?');
+            const char *fragment = strchr(authority, '#');
+            if (slash && slash < end)
+                end = slash;
+            if (query && query < end)
+                end = query;
+            if (fragment && fragment < end)
+                end = fragment;
+        }
+        const char *port = NULL;
+        if (authority && end) {
+            if (*authority == '[') {
+                const char *bracket = memchr(authority, ']', (size_t)(end - authority));
+                if (bracket && bracket + 1 < end && bracket[1] == ':')
+                    port = bracket + 2;
+            } else {
+                const char *colon = memchr(authority, ':', (size_t)(end - authority));
+                if (colon)
+                    port = colon + 1;
+            }
+        }
+        int length = 0;
+        if (port && port < end && strspn(port, "0123456789") == (size_t)(end - port) &&
+            strcmp(port, "0"))
+            length = asprintf(&origin, "%s://%s:%.*s", parsed.scheme, parsed.host,
+                              (int)(end - port), port);
+        else
+            length = asprintf(&origin, "%s://%s", parsed.scheme, parsed.host);
+        if (length < 0) {
+            bs_fail(e, BS_IO, "Out of memory");
+            goto done;
+        }
+    }
+    if (chrome) {
+        json_t *attach = call(&w, "Target.attachToTarget",
+                              json_pack("{s:s,s:b}", "targetId", id, "flatten", 1), NULL, e);
+        if (!attach)
+            goto done;
+        const char *sid = protocol_string(attach, "sessionId");
+        session = sid ? strdup(sid) : NULL;
+        json_decref(attach);
+        if (!session) {
+            bs_fail(e, BS_PROTOCOL, "CDP returned no target session");
+            goto done;
+        }
+        result = call(&w, "Runtime.evaluate",
+                      json_pack("{s:s,s:b,s:b}", "expression", live_storage_script,
+                                "awaitPromise", 1, "returnByValue", 1),
+                      session, e);
+    } else {
+        result = call(&w, "script.evaluate",
+                      json_pack("{s:s,s:{s:s},s:b,s:s}", "expression", live_storage_script,
+                                "target", "context", id, "awaitPromise", 1, "resultOwnership",
+                                "none"),
+                      NULL, e);
+    }
+    if (!result)
+        goto done;
+    json_t *remote = json_object_get(result, "result");
+    const char *payload_text = protocol_string(remote, "value");
+    if (!payload_text || strcmp(protocol_string(remote, "type"), "string")) {
+        bs_fail(e, BS_PROTOCOL, "Browser returned no live storage JSON payload");
+        goto done;
+    }
+    json_error_t je;
+    json_t *payload = json_loads(payload_text, JSON_REJECT_DUPLICATES, &je);
+    if (!payload || !json_is_object(payload)) {
+        json_decref(payload);
+        bs_fail(e, BS_PROTOCOL, "Invalid live storage result payload");
+        goto done;
+    }
+    const char *script_error = json_string_value(json_object_get(payload, "error"));
+    saved_error = script_error && *script_error ? strdup(script_error) : NULL;
+    out = json_array();
+    if (!out ||
+        !add_live_storage_records(out, context ? context : "", origin,
+                                  chrome ? "CDP Runtime.evaluate" : "WebDriver BiDi script.evaluate",
+                                  id, payload, e)) {
+        json_decref(payload);
+        json_decref(out);
+        out = NULL;
+        goto done;
+    }
+    json_decref(payload);
+    /* Revalidate scope after evaluation: navigation must not silently swap tabs. */
+    json_t *after = tabs_on(&i, &w, e);
+    bs_tab_batch fresh = {0};
+    bool stable = after && bs_tab_batch_decode(after, &fresh, e) &&
+                  bs_tab_revalidate(&binding, fresh.items, fresh.count).status == BS_TAB_OK;
+    if (e->code == BS_SOURCE)
+        e->code = BS_PROTOCOL;
+    bs_tab_batch_free(&fresh);
+    json_decref(after);
+    if (!stable) {
+        if (!e->code)
+            bs_fail(e, BS_BUSY, "Live tab scope changed during storage retrieval");
+        json_decref(out);
+        out = NULL;
+        goto done;
+    }
+    if (source) {
+        *source = source_for(&i);
+        json_object_set_new(*source, "context", context ? json_string(context) : json_null());
+        json_object_set_new(*source, "tab", json_string(id));
+        json_object_set_new(*source, "url", json_string(scope_url));
+        json_object_set_new(*source, "storage", json_string("localStorage/IndexedDB"));
+        json_object_set_new(*source, "live", json_true());
+        if (saved_error)
+            json_object_set_new(*source, "storage_error", json_string(saved_error));
+    }
+done:
+    free(saved_error);
+    bs_url_free(&parsed);
+    free(origin);
+    free(session);
+    json_decref(result);
+    bs_tab_batch_free(&metadata);
+    json_decref(tabs);
+    wire_close(&w);
+    instance_free(&i);
+    signals_end(&sig);
+    return out;
+}
+
+static bool copy_relaunch_file(const char *from, const char *to)
+{
+    int in = open(from, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (in < 0)
+        return false;
+    struct stat st, after;
+    if (fstat(in, &st) || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+        (uintmax_t)st.st_size > BS_LIMIT) {
+        close(in);
+        return false;
+    }
+    int out = open(to, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (out < 0) {
+        close(in);
+        return false;
+    }
+    size_t expected = (size_t)st.st_size;
+    char chunk[65536];
+    bool ok = true;
+    size_t total = 0;
+    while (total < expected) {
+        size_t want = expected - total < sizeof chunk ? expected - total : sizeof chunk;
+        ssize_t n = read(in, chunk, want);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0) {
+            ok = false;
+            break;
+        }
+        size_t sent = 0;
+        while (sent < (size_t)n) {
+            ssize_t written = write(out, chunk + sent, (size_t)n - sent);
+            if (written < 0 && errno == EINTR)
+                continue;
+            if (written <= 0) {
+                ok = false;
+                break;
+            }
+            sent += (size_t)written;
+        }
+        if (!ok)
+            break;
+        total += (size_t)n;
+    }
+    if (ok && (fstat(in, &after) || after.st_dev != st.st_dev || after.st_ino != st.st_ino ||
+               after.st_size != st.st_size || after.st_mtime != st.st_mtime))
+        ok = false;
+    if (close(out) || !ok)
+        ok = false;
+    close(in);
+    return ok;
+}
+
+static bool skip_relaunch_dir(const char *name)
+{
+    static const char *skip[] = {"Cache", "Code Cache", "GPUCache", "ShaderCache",
+                                 "GrShaderCache", "Crashpad", "Service Worker", "CacheStorage",
+                                 "DawnCache", "GraphiteDawnCache", "blob_storage",
+                                 "DevToolsActivePort", "SingletonLock", "SingletonCookie",
+                                 "SingletonSocket"};
+    for (size_t i = 0; i < sizeof skip / sizeof *skip; ++i)
+        if (!strcmp(name, skip[i]))
+            return true;
+    return false;
+}
+
+static bool copy_profile_tree(const char *from, const char *to, int depth, size_t *bytes,
+                              bs_error *e)
+{
+    if (depth > 6) {
+        bs_fail(e, BS_SOURCE, "Profile copy depth limit exceeded");
+        return false;
+    }
+    int directory_fd = open(from, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    DIR *dir = directory_fd >= 0 ? fdopendir(directory_fd) : NULL;
+    if (!dir) {
+        if (directory_fd >= 0)
+            close(directory_fd);
+        bs_fail(e, BS_SOURCE, "Cannot read profile directory for relaunch copy");
+        return false;
+    }
+    if (mkdir(to, 0700) && errno != EEXIST) {
+        closedir(dir);
+        bs_fail(e, BS_IO, "Cannot create temp profile copy directory");
+        return false;
+    }
+    struct dirent *ent;
+    size_t count = 0;
+    bool ok = true;
+    while (ok && (ent = readdir(dir))) {
+        if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+            continue;
+        if (++count > 10000) {
+            bs_fail(e, BS_SOURCE, "Profile copy entry limit exceeded");
+            ok = false;
+            break;
+        }
+        if (skip_relaunch_dir(ent->d_name))
+            continue;
+        char *source = NULL, *target = NULL;
+        if (asprintf(&source, "%s/%s", from, ent->d_name) < 0 ||
+            asprintf(&target, "%s/%s", to, ent->d_name) < 0) {
+            free(source);
+            free(target);
+            bs_fail(e, BS_IO, "Out of memory");
+            ok = false;
+            break;
+        }
+        struct stat st;
+        if (lstat(source, &st)) {
+            free(source);
+            free(target);
+            continue;
+        }
+        if (S_ISLNK(st.st_mode)) {
+            free(source);
+            free(target);
+            continue;
+        }
+        if (S_ISDIR(st.st_mode))
+            ok = copy_profile_tree(source, target, depth + 1, bytes, e);
+        else if (S_ISREG(st.st_mode)) {
+            if ((uintmax_t)st.st_size > 64u * 1024u * 1024u - *bytes) {
+                bs_fail(e, BS_SOURCE, "Profile copy exceeds the 64 MiB safety limit");
+                ok = false;
+            } else {
+                *bytes += (size_t)st.st_size;
+                if (!copy_relaunch_file(source, target)) {
+                    bs_fail(e, BS_IO, "Cannot copy profile file into temp profile");
+                    ok = false;
+                }
+            }
+        }
+        free(source);
+        free(target);
+    }
+    closedir(dir);
+    if (!ok && depth == 0) {
+        /* caller removes directory */
+    }
+    return ok;
+}
+
+static void remove_tree(const char *path)
+{
+    DIR *dir = opendir(path);
+    if (dir) {
+        struct dirent *ent;
+        while ((ent = readdir(dir))) {
+            if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, ".."))
+                continue;
+            char *child = NULL;
+            if (asprintf(&child, "%s/%s", path, ent->d_name) < 0)
+                continue;
+            struct stat st;
+            if (!lstat(child, &st)) {
+                if (S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode)) {
+                    remove_tree(child);
+                } else
+                    unlink(child);
+            }
+            free(child);
+        }
+        closedir(dir);
+        rmdir(path);
+    } else
+        unlink(path);
+}
+
+
+static bool copy_firefox_relaunch_profile(const char *source, const char *target, bs_error *e)
+{
+    if (mkdir(target, 0700) && errno != EEXIST) {
+        bs_fail(e, BS_IO, "Cannot create temp Firefox profile directory");
+        return false;
+    }
+    const char *files[] = {"cookies.sqlite", "cookies.sqlite-wal", "cookies.sqlite-shm",
+                           "prefs.js", "user.js", "key4.db", "cert9.db", "pkcs11.txt",
+                           "compatibility.ini", "handlers.json", "logins.json",
+                           "logins-backup.json", "containers.json"};
+    for (size_t i = 0; i < sizeof files / sizeof *files; ++i) {
+        char *from = NULL, *to = NULL;
+        if (asprintf(&from, "%s/%s", source, files[i]) < 0 ||
+            asprintf(&to, "%s/%s", target, files[i]) < 0) {
+            free(from);
+            free(to);
+            bs_fail(e, BS_IO, "Out of memory");
+            return false;
+        }
+        struct stat st;
+        if (!lstat(from, &st) && S_ISREG(st.st_mode) && st.st_size >= 0 &&
+            (uintmax_t)st.st_size <= 64u * 1024u * 1024u)
+            copy_relaunch_file(from, to);
+        free(from);
+        free(to);
+    }
+    return true;
+}
+
+static json_t *relaunch_firefox_cookies(const bs_options *o, const char *url, json_t **source,
+                                        bs_error *e)
+{
+    char *source_profile = o->profile ? bs_ff_profile(o->profile, e) : bs_ff_default_profile(e);
+    if (!source_profile)
+        return NULL;
+    const char *binary = o->binary && *o->binary ? o->binary : bs_env("FIREFOX_BINARY");
+    if (!binary || !*binary)
+        binary = bs_process_default_browser_binary(false);
+    char *firefox_binary = bs_process_executable_path(binary);
+    if (!firefox_binary)
+        firefox_binary = strdup(binary);
+    const char *driver = bs_env("GECKODRIVER_BINARY");
+    if (!driver || !*driver)
+        driver = bs_process_default_driver_binary();
+    double deadline = deadline_for(o);
+    signals sig;
+    signals_begin(&sig);
+    char *root = NULL, *workspace = NULL, *profile_copy = NULL, *endpoint = NULL;
+    char *driver_base = NULL;
+    pid_t child = -1;
+    wire w = {0};
+    json_t *out = NULL;
+    unsigned port = free_port(e);
+    if (!port || !firefox_binary)
+        goto done;
+    root = bs_runtime_root(e);
+    if (!root)
+        goto done;
+    if (asprintf(&workspace, "%s/relaunch-ff-XXXXXX", root) < 0)
+        goto done;
+    if (!mkdtemp(workspace)) {
+        bs_fail(e, BS_IO, "Cannot create private Firefox relaunch workspace");
+        goto done;
+    }
+    if (asprintf(&profile_copy, "%s/profile", workspace) < 0)
+        goto done;
+    if (!copy_firefox_relaunch_profile(source_profile, profile_copy, e))
+        goto done;
+    char portstr[16];
+    snprintf(portstr, sizeof portstr, "%u", port);
+    char *args[] = {(char *)driver, "--host", "127.0.0.1", "--port", portstr,
+                    "--websocket-port", "0", "--log", "fatal", NULL};
+    int nullfd = open("/dev/null", O_RDWR);
+    child = fork();
+    if (child == 0) {
+        setpgid(0, 0);
+        if (nullfd >= 0) {
+            dup2(nullfd, STDIN_FILENO);
+            dup2(nullfd, STDOUT_FILENO);
+            dup2(nullfd, STDERR_FILENO);
+        }
+        execvp(args[0], args);
+        _exit(127);
+    }
+    if (nullfd >= 0)
+        close(nullfd);
+    if (child < 0) {
+        bs_fail(e, BS_IO, "Cannot start geckodriver for relaunch extraction");
+        goto done;
+    }
+    if (asprintf(&driver_base, "http://127.0.0.1:%u", port) < 0) {
+        bs_fail(e, BS_IO, "Out of memory");
+        goto done;
+    }
+    char *status_url = join(driver_base, "status");
+    bool ready = false;
+    while (!cancelled && bs_now() < deadline && status_url) {
+        int status = 0;
+        pid_t r = waitpid(child, &status, WNOHANG);
+        if (r == child) {
+            child = -1;
+            break;
+        }
+        bs_error probe = {0};
+        json_t *reply = http_json(status_url, "GET", NULL, deadline, &probe);
+        if (reply) {
+            ready = true;
+            json_decref(reply);
+            break;
+        }
+        sleep_start(deadline);
+    }
+    free(status_url);
+    if (!ready) {
+        bs_fail(e, cancelled ? BS_BUSY : BS_SOURCE,
+                "geckodriver did not become ready for relaunch extraction");
+        goto done;
+    }
+    json_t *options = json_object();
+    json_object_set_new(options, "binary", json_string(firefox_binary));
+    json_t *firefox_args = json_array();
+    json_array_append_new(firefox_args, json_string("-profile"));
+    json_array_append_new(firefox_args, json_string(profile_copy));
+    json_array_append_new(firefox_args, json_string("-headless"));
+    json_object_set_new(options, "args", firefox_args);
+    json_object_set_new(options, "prefs",
+                        json_pack("{s:i,s:b}", "browser.startup.page", 0,
+                                  "browser.shell.checkDefaultBrowser", 0));
+    json_t *always = json_object();
+    json_object_set_new(always, "browserName", json_string("firefox"));
+    json_object_set_new(always, "webSocketUrl", json_true());
+    json_object_set_new(always, "moz:firefoxOptions", options);
+    json_t *capabilities = json_object();
+    json_object_set_new(capabilities, "alwaysMatch", always);
+    json_t *request = json_object();
+    json_object_set_new(request, "capabilities", capabilities);
+    char *session_url = join(driver_base, "session");
+    json_t *response = http_json(session_url, "POST", request, deadline, e);
+    free(session_url);
+    json_decref(request);
+    if (!response)
+        goto done;
+    json_t *value = json_object_get(response, "value"),
+           *caps = json_object_get(value, "capabilities");
+    const char *ws = protocol_string(caps, "webSocketUrl");
+    if (ws && !strncmp(ws, "ws://localhost:", 15)) {
+        if (asprintf(&endpoint, "ws://127.0.0.1:%s", ws + 15) < 0)
+            endpoint = NULL;
+    } else
+        endpoint = ws ? strdup(ws) : NULL;
+    json_decref(response);
+    if (!endpoint) {
+        bs_fail(e, BS_UNSUPPORTED, "Firefox relaunch did not provide a BiDi WebSocket URL");
+        goto done;
+    }
+    if (!wire_open(&w, endpoint, deadline, e))
+        goto done;
+    json_t *tree =
+        call(&w, "browsingContext.getTree", json_pack("{s:i}", "maxDepth", 0), NULL, e);
+    if (!tree)
+        goto done;
+    const char *context = protocol_string(json_array_get(json_object_get(tree, "contexts"), 0),
+                                          "context");
+    if (!context) {
+        json_decref(tree);
+        bs_fail(e, BS_PROTOCOL, "Firefox relaunch created no browsing context");
+        goto done;
+    }
+    json_t *result = call(&w, "storage.getCookies",
+                          json_pack("{s:{s:s,s:s}}", "partition", "type", "context", "context",
+                                    context),
+                          NULL, e);
+    json_decref(tree);
+    if (!result)
+        goto done;
+    json_t *cookies = json_object_get(result, "cookies");
+    if (!json_is_array(cookies)) {
+        json_decref(result);
+        bs_fail(e, BS_PROTOCOL, "Firefox relaunch returned no cookies array");
+        goto done;
+    }
+    bs_url parsed = {0};
+    bool parsed_url = url ? bs_url_parse(url, &parsed, e) : true;
+    if (parsed_url) {
+        out = json_array();
+        size_t n;
+        json_t *c;
+        json_array_foreach(cookies, n, c)
+        {
+            if (!protocol_string(c, "name") || !protocol_string(c, "domain") ||
+                !protocol_string(c, "path")) {
+                bs_fail(e, BS_PROTOCOL, "Firefox returned an incomplete cookie");
+                json_decref(out);
+                out = NULL;
+                break;
+            }
+            json_t *cookie =
+                normalize_cookie(c, false, "0", json_object_get(result, "partitionKey"));
+            if (url) {
+                bs_cookie_metadata view = bs_cookie_decode(cookie);
+                bs_cookie_query query = {&parsed, o->context, NULL, o->include_expired};
+                if (!bs_cookie_applies(&view, &query, (double)time(NULL))) {
+                    json_decref(cookie);
+                    continue;
+                }
+            }
+            if (json_array_append_new(out, cookie)) {
+                bs_fail(e, BS_IO, "Cannot retain relaunched cookie");
+                json_decref(out);
+                out = NULL;
+                break;
+            }
+        }
+        if (out && source) {
+            *source = json_pack(
+                "{s:s,s:s,s:s,s:s,s:b,s:b,s:b,s:s,s:s}", "backend", "live", "browser", "firefox",
+                "protocol", "WebDriver BiDi", "websocket_transport", "builtin-rfc6455", "live", 1,
+                "relaunch", 1, "profile_copy", 1, "profile", "private-temp-copy", "validation",
+                "not_performed");
+            if (!*source) {
+                json_decref(out);
+                out = NULL;
+                bs_fail(e, BS_IO, "Out of memory");
+            }
+        }
+    }
+    bs_url_free(&parsed);
+    json_decref(result);
+done:
+    wire_close(&w);
+    if (child > 0) {
+        kill(-child, SIGTERM);
+        double until = bs_now() + 3;
+        int status;
+        for (;;) {
+            pid_t r = waitpid(child, &status, WNOHANG);
+            if (r == child || (r < 0 && errno == ECHILD))
+                break;
+            if (bs_now() >= until) {
+                kill(-child, SIGKILL);
+                while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+                }
+                break;
+            }
+            struct timespec t = {.tv_nsec = 50000000};
+            nanosleep(&t, NULL);
+        }
+    }
+    (void)w;
+    free(endpoint);
+    free(driver_base);
+    if (workspace) {
+        remove_tree(workspace);
+        free(workspace);
+    }
+    free(profile_copy);
+    free(root);
+    free(firefox_binary);
+    free(source_profile);
+    signals_end(&sig);
+    return out;
+}
+
+static char *resolve_relaunch_profile_chrome(const bs_options *o, bs_error *e)
+{
+    if (o->profile)
+        return bs_chrome_profile(o->profile, e);
+    if (o->instance)
+        return NULL;
+    return bs_chrome_profile(NULL, e);
+}
+
+json_t *bs_live_relaunch_cookies(const bs_options *o, const char *url, json_t **source,
+                                 bs_error *e)
+{
+    if (source)
+        *source = NULL;
+    if (o->browser && !strcmp(o->browser, "firefox"))
+        return relaunch_firefox_cookies(o, url, source, e);
+    if (!o->browser || strcmp(o->browser, "chrome")) {
+        bs_fail(e, BS_USAGE, "Unknown browser for --relaunch");
+        return NULL;
+    }
+    if (!url) {
+        bs_fail(e, BS_USAGE, "--relaunch cookies requires --url or --tab");
+        return NULL;
+    }
+    char *source_profile = resolve_relaunch_profile_chrome(o, e);
+    if (!source_profile)
+        return NULL;
+    const char *binary = o->binary && *o->binary ? o->binary : bs_env("CHROME_BINARY");
+    if (!binary || !*binary)
+        binary = bs_process_default_browser_binary(true);
+    double deadline = deadline_for(o);
+    signals sig;
+    signals_begin(&sig);
+    char *root = NULL, *copy_root = NULL, *endpoint = NULL;
+    pid_t child = -1;
+    json_t *out = NULL;
+    wire w = {0};
+    double probe_until = bs_now() + 5;
+    if (probe_until > deadline)
+        probe_until = deadline;
+    if (!google_chrome_binary(binary, probe_until, e))
+        goto done;
+    root = bs_runtime_root(e);
+    if (!root)
+        goto done;
+    char *template_path = NULL;
+    if (asprintf(&template_path, "%s/relaunch-XXXXXX", root) < 0)
+        goto done;
+    if (!mkdtemp(template_path)) {
+        free(template_path);
+        bs_fail(e, BS_IO, "Cannot create private relaunch workspace");
+        goto done;
+    }
+    copy_root = template_path;
+    char *profile_copy = join(copy_root, "profile");
+    if (!profile_copy) {
+        bs_fail(e, BS_IO, "Out of memory");
+        goto done;
+    }
+    /* bs_chrome_profile() may return either a user-data root or a specific
+     * profile directory (usually Default). Preserve Chrome's expected layout:
+     * <temp>/profile/Local State and <temp>/profile/<profile-directory>. */
+    char *user_root = NULL, *profile_source = NULL, *leaf = NULL;
+    char *default_candidate = join(source_profile, "Default");
+    char *local_state_probe = join(source_profile, "Local State");
+    struct stat layout_st;
+    bool root_layout = (default_candidate && !lstat(default_candidate, &layout_st) &&
+                        S_ISDIR(layout_st.st_mode)) ||
+                       (local_state_probe && !lstat(local_state_probe, &layout_st) &&
+                        S_ISREG(layout_st.st_mode));
+    if (root_layout) {
+        user_root = strdup(source_profile);
+        leaf = strdup("Default");
+        if (default_candidate && !lstat(default_candidate, &layout_st) &&
+            S_ISDIR(layout_st.st_mode))
+            profile_source = strdup(default_candidate);
+        else
+            profile_source = strdup(source_profile);
+    } else {
+        char *slash = strrchr(source_profile, '/');
+        if (!slash) {
+            bs_fail(e, BS_SOURCE, "Cannot determine Chrome profile layout");
+            free(default_candidate);
+            free(local_state_probe);
+            free(profile_copy);
+            goto done;
+        }
+        size_t parent_len = (size_t)(slash - source_profile);
+        if (parent_len == 0)
+            parent_len = 1;
+        user_root = strndup(source_profile, parent_len);
+        leaf = strdup(slash + 1);
+        profile_source = strdup(source_profile);
+    }
+    free(default_candidate);
+    free(local_state_probe);
+    if (!user_root || !leaf || !profile_source) {
+        free(user_root);
+        free(leaf);
+        free(profile_source);
+        free(profile_copy);
+        bs_fail(e, BS_IO, "Out of memory");
+        goto done;
+    }
+    size_t copied_bytes = 0;
+    if (mkdir(copy_root, 0700) && errno != EEXIST) {
+        bs_fail(e, BS_IO, "Cannot create relaunch workspace profile");
+        free(user_root);
+        free(leaf);
+        free(profile_source);
+        free(profile_copy);
+        goto done;
+    }
+    if (mkdir(profile_copy, 0700) && errno != EEXIST) {
+        bs_fail(e, BS_IO, "Cannot create temp Chrome profile directory");
+        free(user_root);
+        free(leaf);
+        free(profile_source);
+        free(profile_copy);
+        goto done;
+    }
+    char *local_state_source = join(user_root, "Local State");
+    char *local_state_target = join(profile_copy, "Local State");
+    if (local_state_source && local_state_target &&
+        !lstat(local_state_source, &layout_st) && S_ISREG(layout_st.st_mode) &&
+        layout_st.st_size >= 0 && (uintmax_t)layout_st.st_size <= 64u * 1024u * 1024u) {
+        copied_bytes += (size_t)layout_st.st_size;
+        copy_relaunch_file(local_state_source, local_state_target);
+    }
+    free(local_state_source);
+    free(local_state_target);
+    char *leaf_target = join(profile_copy, leaf);
+    bool copied = leaf_target && copy_profile_tree(profile_source, leaf_target, 0, &copied_bytes, e);
+    free(leaf_target);
+    free(user_root);
+    free(profile_source);
+    if (!copied) {
+        free(leaf);
+        free(profile_copy);
+        goto done;
+    }
+    char *stale_devtools = join(profile_copy, "DevToolsActivePort");
+    if (stale_devtools) {
+        unlink(stale_devtools);
+        free(stale_devtools);
+    }
+    char *profile_copy_leaf = join(profile_copy, leaf);
+    if (profile_copy_leaf) {
+        char *stale_leaf = join(profile_copy_leaf, "DevToolsActivePort");
+        if (stale_leaf) {
+            unlink(stale_leaf);
+            free(stale_leaf);
+        }
+        free(profile_copy_leaf);
+    }
+    char *arg_profile = NULL;
+    char *arg_directory = NULL;
+    if (asprintf(&arg_profile, "--user-data-dir=%s", profile_copy) < 0 ||
+        asprintf(&arg_directory, "--profile-directory=%s", leaf) < 0) {
+        free(arg_profile);
+        free(arg_directory);
+        free(leaf);
+        free(profile_copy);
+        bs_fail(e, BS_IO, "Out of memory");
+        goto done;
+    }
+    free(leaf);
+    free(profile_copy);
+    char *args[16];
+    size_t argc = 0;
+    args[argc++] = (char *)binary;
+    args[argc++] = arg_profile;
+    args[argc++] = arg_directory;
+    args[argc++] = "--remote-debugging-address=127.0.0.1";
+    args[argc++] = "--remote-debugging-port=0";
+    args[argc++] = "--no-first-run";
+    args[argc++] = "--no-default-browser-check";
+    args[argc++] = "--headless=new";
+    args[argc++] = "--disable-gpu";
+    args[argc++] = "about:blank";
+    args[argc] = NULL;
+    int nullfd = open("/dev/null", O_RDWR);
+    child = fork();
+    if (child == 0) {
+        setpgid(0, 0);
+        int flags = 0;
+        if (nullfd >= 0) {
+            dup2(nullfd, STDIN_FILENO);
+            dup2(nullfd, STDOUT_FILENO);
+            dup2(nullfd, STDERR_FILENO);
+        }
+        if (deadline > bs_now() && !(o->timeout_ms > 0)) {
+            (void)flags;
+        }
+        execvp(args[0], args);
+        _exit(127);
+    }
+    if (nullfd >= 0)
+        close(nullfd);
+    free(arg_profile);
+    free(arg_directory);
+    if (child < 0) {
+        bs_fail(e, BS_IO, "Cannot start browser for relaunch extraction");
+        goto done;
+    }
+    char *devtools_root = join(copy_root, "profile");
+    while (!endpoint && !cancelled && bs_now() < deadline) {
+        int status = 0;
+        pid_t r = waitpid(child, &status, WNOHANG);
+        if (r == child) {
+            child = -1;
+            break;
+        }
+        endpoint = chrome_endpoint(devtools_root);
+        if (!endpoint)
+            sleep_start(deadline);
+    }
+    free(devtools_root);
+    if (!endpoint) {
+        bs_fail(e, cancelled ? BS_BUSY : BS_SOURCE,
+                "Relauched Google Chrome did not publish its private debugging endpoint");
+        goto done;
+    }
+    if (!wire_open(&w, endpoint, deadline, e))
+        goto done;
+    json_t *version = call(&w, "Browser.getVersion", json_object(), NULL, e);
+    if (!version)
+        goto done;
+    const char *product = protocol_string(version, "product");
+    if (!product || strncmp(product, "Chrome/", 7)) {
+        json_decref(version);
+        bs_fail(e, BS_UNSUPPORTED, "Relaunched endpoint is not actual Google Chrome");
+        goto done;
+    }
+    json_decref(version);
+    json_t *result = call(&w, "Storage.getCookies", json_object(), NULL, e);
+    if (result) {
+        json_t *cookies = json_object_get(result, "cookies");
+        if (!json_is_array(cookies)) {
+            bs_fail(e, BS_PROTOCOL, "Relaunched browser returned no cookies array");
+            json_decref(result);
+        } else {
+            bs_url parsed = {0};
+            bool parsed_url = url ? bs_url_parse(url, &parsed, e) : false;
+            if (!url || parsed_url) {
+                out = json_array();
+                size_t n;
+                json_t *c;
+                json_array_foreach(cookies, n, c)
+                {
+                    if (!protocol_string(c, "name") || !protocol_string(c, "domain") ||
+                        !protocol_string(c, "path")) {
+                        bs_fail(e, BS_PROTOCOL, "Browser returned an incomplete cookie");
+                        json_decref(out);
+                        out = NULL;
+                        break;
+                    }
+                    json_t *cookie = normalize_cookie(c, true, "default", NULL);
+                    if (url) {
+                        bs_cookie_metadata view = bs_cookie_decode(cookie);
+                        bs_cookie_query query = {&parsed, o->context, NULL, o->include_expired};
+                        if (!bs_cookie_applies(&view, &query, (double)time(NULL))) {
+                            json_decref(cookie);
+                            continue;
+                        }
+                    }
+                    if (json_array_append_new(out, cookie)) {
+                        bs_fail(e, BS_IO, "Cannot retain relaunched cookie");
+                        json_decref(out);
+                        out = NULL;
+                        break;
+                    }
+                }
+                if (out && source) {
+                    *source = json_pack(
+                        "{s:s,s:s,s:s,s:s,s:b,s:b,s:b,s:s,s:s,s:i}", "backend", "live", "browser",
+                        "chrome", "protocol", "CDP", "websocket_transport", "builtin-rfc6455",
+                        "live", 1, "relaunch", 1, "profile_copy", 1, "profile", "private-temp-copy",
+                        "validation", "not_performed", "copied_bytes", (int)copied_bytes);
+                    if (!*source) {
+                        json_decref(out);
+                        out = NULL;
+                        bs_fail(e, BS_IO, "Out of memory");
+                    }
+                }
+            }
+            bs_url_free(&parsed);
+            json_decref(result);
+        }
+    }
+    if (!out && !e->code)
+        bs_fail(e, BS_IO, "Cannot parse relaunch cookie result");
+done:
+    wire_close(&w);
+    if (child > 0) {
+        kill(-child, SIGTERM);
+        double until = bs_now() + 3;
+        int status;
+        for (;;) {
+            pid_t r = waitpid(child, &status, WNOHANG);
+            if (r == child || (r < 0 && errno == ECHILD))
+                break;
+            if (bs_now() >= until) {
+                kill(-child, SIGKILL);
+                while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+                }
+                break;
+            }
+            struct timespec t = {.tv_nsec = 50000000};
+            nanosleep(&t, NULL);
+        }
+    }
+    free(endpoint);
+    if (copy_root)
+        remove_tree(copy_root);
+    free(root);
+    free(source_profile);
+    signals_end(&sig);
+    return out;
+}
+
 json_t *bs_live_doctor(const bs_options *o, bs_error *e)
 {
     if (!o->instance) {
-        const curl_version_info_data *cv = curl_version_info(CURLVERSION_NOW);
         return json_pack(
-            "{s:s,s:s,s:s,s:b,s:b,s:s,s:s}", "backend", "live", "status", "instance_required",
-            "libcurl", cv ? cv->version : "unknown", "managed_only", 1, "curl_websocket_available",
-            curl_has_websocket(), "websocket_transport", "libcurl-ws", "note",
+            "{s:s,s:s,s:s,s:b,s:s,s:s}", "backend", "live", "status", "instance_required",
+            "websocket_transport", "builtin-rfc6455", "managed_only", 1, "note",
             "Pass --instance from browser launch; existing profiles are never attached");
     }
     signals sig;
     signals_begin(&sig);
     instance i = {0};
-    wire w = {.fd = -1};
+    wire w = {0};
     json_t *out = NULL;
     if (open_instance(&i, &w, o, e)) {
         json_t *tabs = tabs_on(&i, &w, e);
@@ -1332,10 +2123,15 @@ static char *chrome_endpoint(const char *profile)
     char *path = join(profile, "DevToolsActivePort");
     if (!path)
         return NULL;
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     free(path);
     if (fd < 0)
         return NULL;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 || st.st_size > 4096) {
+        close(fd);
+        return NULL;
+    }
     char data[4096];
     ssize_t n = read(fd, data, sizeof(data) - 1);
     close(fd);
@@ -1460,12 +2256,6 @@ json_t *bs_browser_launch(const bs_options *o, bs_error *e)
     if (chrome && o->key_store && !strcmp(o->key_store, "kwallet") &&
         (!kde_version || (strcmp(kde_version, "5") && strcmp(kde_version, "6")))) {
         bs_fail(e, BS_USAGE, "Chrome KWallet launch requires explicit KDE_SESSION_VERSION=5 or 6");
-        return NULL;
-    }
-    if (!curl_has_websocket()) {
-        bs_fail(e, BS_UNSUPPORTED,
-                "libcurl lacks WebSocket support; rebuild with a WebSocket-enabled libcurl "
-                "(see the build instructions in README.md)");
         return NULL;
     }
     const char *binary = o->binary;
@@ -1615,7 +2405,7 @@ json_t *bs_browser_launch(const bs_options *o, bs_error *e)
                     "display/headless and sandbox support; also try a shorter private TMPDIR");
             goto done;
         }
-        wire w = {.fd = -1};
+        wire w = {0};
         if (!wire_open(&w, endpoint, deadline, e))
             goto done;
         json_t *version = call(&w, "Browser.getVersion", json_object(), NULL, e);
@@ -1708,7 +2498,7 @@ json_t *bs_browser_launch(const bs_options *o, bs_error *e)
         }
         json_object_set_new(i.meta, "webdriver_session", json_string(session_id));
         json_object_set_new(i.meta, "webdriver_http", json_string(driver_base));
-        wire w = {.fd = -1};
+        wire w = {0};
         if (!wire_open(&w, endpoint, deadline, e))
             goto done;
         json_t *tree =

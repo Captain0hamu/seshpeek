@@ -31,6 +31,27 @@ json_t *bs_live_cookies(const bs_options *o, const char *url, json_t **source, b
     return NULL;
 }
 
+json_t *bs_live_storage(const bs_options *o, const char *url, json_t **source, bs_error *e)
+{
+    (void)o;
+    (void)url;
+    if (source)
+        *source = NULL;
+    unavailable(e);
+    return NULL;
+}
+
+json_t *bs_live_relaunch_cookies(const bs_options *o, const char *url, json_t **source,
+                                 bs_error *e)
+{
+    (void)o;
+    (void)url;
+    if (source)
+        *source = NULL;
+    unavailable(e);
+    return NULL;
+}
+
 json_t *bs_live_doctor(const bs_options *o, bs_error *e)
 {
     (void)o;

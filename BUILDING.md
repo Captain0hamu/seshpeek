@@ -39,10 +39,35 @@ cmake --install build --prefix "$HOME/.local"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-`BUILD_TESTING` は既定で OFF。WebSocket API を持つ libcurl が必要です。
-Ubuntu 24.04 標準 curl は runtime の WebSocket protocol 非対応なので、managed browser 接続には対応版 curl または Nix を使います。
+`cmake --install` は `seshpeek`、旧名 `bsess`、TUI 名 `seshui` の symlink、`share/seshpeek` の data、
+Bash / Zsh / Fish の3 entrypoint 分9個の shell completion を導入します。source install は shell startup を変更せず、
+installer の所有記録 / update / rollback 管理も使いません。同じ prefix で配布 installer と混在させないでください。
+completion は `-DBSESS_INSTALL_COMPLETIONS=OFF` で無効化できます。cross build では
+`CMAKE_CROSSCOMPILING_EMULATOR`、同じ version の `BSESS_COMPLETION_EXECUTABLE`、または明示 OFF が必要です。
 
-## macOS（実験的・Firefox offline のみ）
+`BUILD_TESTING` は既定で OFF。HTTP 用 libcurl は必要ですが、WebSocket API は要求しません
+（現行 source は built-in RFC6455 transport を使用）。Ubuntu 24.04 標準 curl でもこの build 要件は満たせますが、
+runtime の managed browser 検証は別 gate です。
+
+## 配布・install・provenance
+
+- 配布 target は `release.json` の `linux-x86_64` のみ。公開0.5.7 は10 assets / `SHA256SUMS` 9 entries /
+  `PROVENANCE.txt` 付きで、`PROVENANCE.txt` は source と verification/tooling の40桁 commit を記録します。
+  `SHA256SUMS` は未署名の破損検出で、署名・notarization・attestation ではありません。
+- release assets は binary、LICENSE、THIRD_PARTY_NOTICES、materials、source archive、`PROVENANCE.txt`、
+  `SHA256SUMS`、`install.sh`、`release.json`、README.txt。materials は split source、notices、build recipe、
+  `build/provenance.json`、relink objects / inputs / tool を収録します。
+- `install.sh` は固定 version の asset を HTTPS または `--artifact-dir` で検証し、`--update` / `--rollback` /
+  `--uninstall` と `--path auto|print|none`（既定 `auto`）を扱います。TUI alias `seshui` は capability probe を
+  通った generation にだけ導入されます。Bootstrap は POSIX sh、Linux/GNU core tools、`flock`、`timeout`、
+  GNU grep の byte-offset 出力、`sha256sum` / `shasum`、network mode では curl が必要で、
+  `--path auto` はさらに `cp --attributes-only` / `dd iflag=...` を使います。
+  中断復旧・保持契約の詳細は `install.sh --help` とローカルの `docs/INSTALL.ja.md` を参照してください。
+- 検証・配布用の `tests/` / `tools/` と installer template は application repo に含めず、
+  `verification.json` で固定した外部 verification checkout に置きます（テスト手順は [CONTRIBUTING](CONTRIBUTING.md)）。
+- macOS は配布 binary / installer / signing / notarization を未提供です。
+
+## macOS（実験的・Firefox / Chrome offline source）
 
 Command Line Tools と Homebrew が必要です。
 
@@ -59,6 +84,10 @@ cmake --install build --prefix "$HOME/.local"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
+`BSESS_EXPERIMENTAL_DARWIN=ON` は実験的な offline 経路です。Darwin の managed live は未対応で、
+実 Google Chrome / 実 Keychain の native 検証も未実施です。上記 `cmake --install` の
+aliases / completions / data は macOS でも同じ規則で導入されます。
+
 ## Nix
 
 ```bash
@@ -67,7 +96,10 @@ nix build .#portable
 ```
 
 通常 package は native ELF、`portable` は材料を含まない static runtime です。
-tests と配布材料の手順は [CONTRIBUTING](CONTRIBUTING.md)。
+Nix package は CMake install rules を使い、installer の lifecycle / PATH block は使いません。
+テストは [CONTRIBUTING](CONTRIBUTING.md)、配布 build / export と installer 生成は
+`verification.json` で固定した外部 verification checkout の `tools/` を使います
+（手順の詳細はローカルの `docs/INSTALL.ja.md` を参照してください）。
 
 ## 対応範囲
 
@@ -75,7 +107,7 @@ tests と配布材料の手順は [CONTRIBUTING](CONTRIBUTING.md)。
 |---|---|
 | Linux x86_64 | Firefox offline / managed BiDi、Chrome managed CDP / 条件付き offline |
 | Linux aarch64 | native build・合成 tests、Firefox。実 Google Chrome は未検証 |
-| macOS arm64 / x86_64 | Firefox offline のみ |
+| macOS arm64 / x86_64 | Firefox offline（native CI 通過済み）、Chrome offline（source 実装済み・native build / 実 Chrome / Keychain は未検証） |
 | Windows | 未対応 |
 
 Chrome offline Cookie は鍵・暗号形式・OS key service に条件があります。

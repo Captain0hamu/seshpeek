@@ -71,10 +71,12 @@ static void help_usage(FILE *f, const char *cmd, bool color)
     if (cmd) {
         help_syntax(f, cmd, color);
         help_syntax(f,
-                    !strcmp(cmd, "session") || !strcmp(cmd, "cookies") ? " URL [options]\n"
-                    : !strcmp(cmd, "browser")                          ? " COMMAND [options]\n"
-                    : !strcmp(cmd, "completion")                       ? " SHELL\n"
-                                                                       : " [options]\n",
+                    !strcmp(cmd, "session") || !strcmp(cmd, "cookies") ||
+                            !strcmp(cmd, "storage") || !strcmp(cmd, "passwords")
+                        ? " [URL] [options]\n"
+                    : !strcmp(cmd, "browser")      ? " COMMAND [options]\n"
+                    : !strcmp(cmd, "completion")   ? " SHELL\n"
+                                                   : " [options]\n",
                     color);
         return;
     }
@@ -83,6 +85,8 @@ static void help_usage(FILE *f, const char *cmd, bool color)
     help_row(f, "urls", 20, "List URLs", color);
     help_row(f, "session URL", 20, "Inspect auth/CSRF candidates", color);
     help_row(f, "cookies URL", 20, "List cookies", color);
+    help_row(f, "storage, sessions, passwords, artifacts", 20,
+             "Storage, restore, passwords, artifact scan", color);
     help_row(f, "browser COMMAND", 20, "Manage a browser", color);
     fputc('\n', f);
     help_row(f, "--help", 20, "All commands and options", color);
@@ -142,7 +146,8 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
           f);
     if (cmd) {
         fprintf(f, "Command: %s\n", cmd);
-        if (!strcmp(cmd, "session") || !strcmp(cmd, "cookies"))
+        if (!strcmp(cmd, "session") || !strcmp(cmd, "cookies") ||
+            !strcmp(cmd, "storage") || !strcmp(cmd, "passwords"))
             fprintf(f,
                     "Example: " BS_APP_NAME
                     " %s https://example.test/\nTarget: URL, --url URL, --tab REF or "
@@ -158,6 +163,10 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
         help_row(f, "profiles", 20, "List browser profiles", color);
         help_row(f, "doctor", 20, "Check browser support (requires -b)", color);
         help_row(f, "extract", 20, "Legacy extraction flags", color);
+        help_row(f, "storage", 20, "Inspect localStorage/IndexedDB/extension storage", color);
+        help_row(f, "sessions", 20, "List Firefox/Chrome restorable sessions", color);
+        help_row(f, "passwords", 20, "List saved passwords (candidates marked)", color);
+        help_row(f, "artifacts", 20, "Scan credential artifacts and token patterns", color);
         help_row(f, "browser launch", 20, "Start a managed browser", color);
         help_row(f, "browser stop", 20, "Stop a managed browser", color);
         help_row(f, "completion SHELL", 20, "Generate shell completion", color);
@@ -284,6 +293,7 @@ static bool parse(int argc, char **argv, bs_options *o, int *pos, bs_error *e)
         else VAL("binary", binary);
         else VAL("patterns", patterns);
         else VAL("key-store", key_store);
+        else VAL("diff", diff);
         else FLAG("fetch", fetch);
         else FLAG("all", all);
         else FLAG("cookie", cookies);
@@ -292,6 +302,9 @@ static bool parse(int argc, char **argv, bs_options *o, int *pos, bs_error *e)
         else FLAG("headless", headless);
         else FLAG("temporary", temporary);
         else FLAG("pick", pick);
+        else FLAG("include-expired", include_expired);
+        else FLAG("verify", verify);
+        else FLAG("relaunch", relaunch);
         else FLAG("help", help);
         else if (!strcmp(name, "version"))
         {
@@ -301,6 +314,18 @@ static bool parse(int argc, char **argv, bs_options *o, int *pos, bs_error *e)
             free(seen);
             *pos = -1;
             return true;
+        }
+        else if (!strcmp(name, "min-score"))
+        {
+            char *end;
+            errno = 0;
+            double x = strtod(optarg, &end);
+            if (errno || !*optarg || *end || !(x >= 0.0 && x <= 100.0)) {
+                bs_fail(e, BS_USAGE, "min-score must be between 0 and 100");
+                goto parse_fail;
+            }
+            o->min_score = x;
+            o->min_score_set = true;
         }
         else if (!strcmp(name, "timeout-ms"))
         {
@@ -328,16 +353,31 @@ static bool parse(int argc, char **argv, bs_options *o, int *pos, bs_error *e)
         bs_fail(e, BS_USAGE, "Unknown browser");
     else if (!enum_ok(o->backend, "auto", "offline", "live"))
         bs_fail(e, BS_USAGE, "Unknown backend");
-    else if (!enum_ok(o->format, "text", "json", "ndjson"))
+    else if (!o->format || (strcmp(o->format, "text") && strcmp(o->format, "json") &&
+                            strcmp(o->format, "ndjson") && strcmp(o->format, "netscape") &&
+                            strcmp(o->format, "curl") && strcmp(o->format, "har") &&
+                            strcmp(o->format, "burp-json") && strcmp(o->format, "env")))
         bs_fail(e, BS_USAGE, "Unknown format");
     else if (!enum_ok(o->color, "auto", "always", "never"))
         bs_fail(e, BS_USAGE, "Unknown color mode; use auto, always or never");
+#ifdef __APPLE__
+    else if (o->key_store && !enum_ok(o->key_store, "auto", "keychain", NULL))
+#else
     else if (o->key_store && !enum_ok(o->key_store, "auto", "secret-service", "kwallet"))
+#endif
         bs_fail(e, BS_USAGE, "Unknown key store");
     else if (o->all && o->fetch)
         bs_fail(e, BS_USAGE, "--all and --fetch are mutually exclusive");
     else if (o->instance && !strcmp(o->backend, "offline"))
         bs_fail(e, BS_USAGE, "--instance conflicts with --backend offline");
+    else if (o->diff && !*o->diff)
+        bs_fail(e, BS_USAGE, "--diff requires a baseline path");
+    else if (o->min_score_set && o->verify)
+        bs_fail(e, BS_USAGE, "--min-score and --verify cannot be combined");
+    else if (o->relaunch && !strcmp(o->backend, "offline"))
+        bs_fail(e, BS_USAGE, "--relaunch conflicts with --backend offline");
+    else if (o->relaunch && o->instance)
+        bs_fail(e, BS_USAGE, "--relaunch conflicts with --instance");
     if (o->url) {
         bs_url u;
         if (!bs_url_parse(o->url, &u, e))
@@ -372,10 +412,12 @@ static void redact_tree(json_t *v)
     json_object_foreach(v, key, a)
     {
         bool private_field =
-            !strcmp(key, "value") || !strcmp(key, "url") || !strcmp(key, "title") ||
-            !strcmp(key, "profile") || !strcmp(key, "profile_path") || !strcmp(key, "path") ||
+            !strcmp(key, "value") || !strcmp(key, "password") || !strcmp(key, "secret") ||
+            !strcmp(key, "url") || !strcmp(key, "title") || !strcmp(key, "profile") ||
+            !strcmp(key, "profile_path") || !strcmp(key, "path") ||
             !strcmp(key, "origin_attributes") || !strcmp(key, "top_level_site") ||
-            !strcmp(key, "partition") || !strcmp(key, "endpoint") || !strcmp(key, "webSocketUrl");
+            !strcmp(key, "partition") || !strcmp(key, "endpoint") ||
+            !strcmp(key, "webSocketUrl") || !strcmp(key, "credential");
         const char *s = json_string_value(a);
         if ((private_field || (s && (s[0] == '/' || strstr(s, "://")))) && !json_is_null(a))
             json_object_set_new(v, key, json_string("[redacted]"));
@@ -425,6 +467,11 @@ static void text_render(FILE *f, json_t *v, int depth)
         free(s);
     }
 }
+static bool cookie_export_format(const char *format)
+{
+    return !strcmp(format, "netscape") || !strcmp(format, "curl") || !strcmp(format, "har") ||
+           !strcmp(format, "burp-json") || !strcmp(format, "env");
+}
 static bool emit(json_t *data, const bs_options *o, bs_error *e)
 {
     if (o->redact)
@@ -443,6 +490,14 @@ static bool emit(json_t *data, const bs_options *o, bs_error *e)
             bs_ux_render(f, data, o);
         else
             text_render(f, data, 0);
+    } else if (!strcmp(o->format, "netscape") || !strcmp(o->format, "curl") ||
+               !strcmp(o->format, "har") || !strcmp(o->format, "burp-json") ||
+               !strcmp(o->format, "env")) {
+        if (!bs_export_cookies(f, data, o->format, e)) {
+            fclose(f);
+            free(buffer);
+            return false;
+        }
     } else if (!strcmp(o->format, "ndjson")) {
         /* One complete, versioned result envelope per line; no partial records. */
         char *s = json_dumps(data, JSON_COMPACT | JSON_ENSURE_ASCII);
@@ -581,7 +636,8 @@ static json_t *managed_profiles(const bs_options *o, bs_error *e)
 }
 static bool live_backend(const bs_options *o)
 {
-    return !strcmp(o->backend, "live") || (!strcmp(o->backend, "auto") && o->instance);
+    return !strcmp(o->backend, "live") || (!strcmp(o->backend, "auto") && o->instance) ||
+           o->relaunch;
 }
 int main(int argc, char **argv)
 {
@@ -683,11 +739,9 @@ int main(int argc, char **argv)
     }
 #ifdef __APPLE__
     /* Reject unavailable capabilities before profile, manifest, or runtime IO. */
-    if (!strcmp(cmd, "browser") || o.instance || !strcmp(o.backend, "live") ||
-        (o.browser && !strcmp(o.browser, "chrome"))) {
+    if (!strcmp(cmd, "browser") || o.instance || !strcmp(o.backend, "live") || o.relaunch) {
         bs_fail(&e, BS_UNSUPPORTED,
-                "Managed live and Chrome key storage are not implemented on experimental Darwin; "
-                "use Firefox offline");
+                "Managed live is not implemented on experimental Darwin; use Firefox or Chrome offline");
         goto error;
     }
 #endif
@@ -742,6 +796,189 @@ int main(int argc, char **argv)
         }
         goto done;
     }
+    bool new_command = !strcmp(cmd, "storage") || !strcmp(cmd, "sessions") ||
+                       !strcmp(cmd, "passwords") || !strcmp(cmd, "artifacts");
+    if (new_command) {
+        if (strcmp(cmd, "artifacts") == 0) {
+            if (pos != argc || o.url || o.profile || o.instance || o.tab || o.pick ||
+                o.name || o.browser || o.context || o.top_level_site || o.fetch || o.all ||
+                o.cookies || o.session) {
+                bs_fail(&e, BS_USAGE,
+                        "artifacts scans known local user paths and accepts no URL/profile/tab/browser scope");
+                goto error;
+            }
+            if (o.verify || o.relaunch || !strcmp(o.backend, "live")) {
+                bs_fail(&e, BS_USAGE,
+                        "--verify/--relaunch/--backend live are not valid for artifacts");
+                goto error;
+            }
+            json_t *artifacts = bs_artifacts_scan(&o, &source, &e);
+            if (!artifacts)
+                goto error;
+            result = json_pack(
+                "{s:i,s:s,s:s,s:i,s:s,s:O}", "schema_version", 1, "tool_version", BSESS_VERSION,
+                "backend", "offline", "count", (int)json_array_size(artifacts), "validation",
+                "candidate-only; server acceptance not tested", "artifacts", artifacts);
+            json_decref(artifacts);
+            if (!result) {
+                bs_fail(&e, BS_IO, "Out of memory");
+                goto error;
+            }
+            json_object_set_new(result, "source", source ? source : json_null());
+            source = NULL;
+            json_t *limits = json_array();
+            json_array_append_new(limits, json_string(
+                "Known local artifact paths and bounded text scans only; symlinks are not followed."));
+            json_array_append_new(limits, json_string(
+                "Artifact candidates are not proven valid; verify with the relevant service."));
+            json_object_set_new(result, "limitations", limits);
+            if (o.diff && !bs_apply_diff(result, o.diff, &e)) {
+                json_decref(result);
+                result = NULL;
+                goto error;
+            }
+            if (!emit(result, &o, &e))
+                goto error;
+            goto done;
+        }
+        bool storage_cmd = !strcmp(cmd, "storage");
+        bool sessions_cmd = !strcmp(cmd, "sessions");
+        bool passwords_cmd = !strcmp(cmd, "passwords");
+        if (o.verify || o.min_score_set || o.relaunch) {
+            bs_fail(&e, BS_USAGE,
+                    "--verify/--min-score/--relaunch are not valid for this command");
+            goto error;
+        }
+        if (o.name || o.fetch || o.all || o.cookies || o.session || o.pick ||
+            o.top_level_site) {
+            bs_fail(&e, BS_USAGE, "This option is not valid for the selected command");
+            goto error;
+        }
+        if (o.tab && !storage_cmd) {
+            bs_fail(&e, BS_USAGE, "--tab is only valid for live storage");
+            goto error;
+        }
+        if (sessions_cmd) {
+            if (pos != argc || o.url || o.tab || o.pick) {
+                bs_fail(&e, BS_USAGE, "sessions accepts scope/profile options, not a URL or tab");
+                goto error;
+            }
+        } else if (pos < argc) {
+            if (pos + 1 != argc || o.url) {
+                bs_fail(&e, BS_USAGE, "Unexpected or duplicate URL; provide at most one URL");
+                goto error;
+            }
+            o.url = argv[pos++];
+            bs_url parsed;
+            if (!bs_url_parse(o.url, &parsed, &e))
+                goto error;
+            bs_url_free(&parsed);
+        }
+        if (pos != argc) {
+            bs_fail(&e, BS_USAGE, "Unexpected positional argument");
+            goto error;
+        }
+        if (!o.browser) {
+            if (o.instance) {
+                browser = bs_instance_browser(&o, &e);
+                if (!browser)
+                    goto error;
+                o.browser = browser;
+            } else if (!sessions_cmd || !o.profile) {
+                o.browser = "firefox";
+            }
+        }
+        if (!o.browser) {
+            if (o.profile) {
+                /* sessions without browser: try Firefox default selection first; Chrome
+                 * requires an explicit browser because profile layouts differ. */
+                o.browser = "firefox";
+            } else {
+                bs_fail(&e, BS_USAGE, "--browser is required");
+                goto error;
+            }
+        }
+        bool live = live_backend(&o);
+        if (live && !storage_cmd) {
+            bs_fail(&e, BS_UNSUPPORTED,
+                    "This command reads persisted data only and does not support live backend");
+            goto error;
+        }
+        if (o.tab && !live) {
+            bs_fail(&e, BS_USAGE, "--tab requires a live managed instance for storage");
+            goto error;
+        }
+        if (!live && !strcmp(o.browser, "chrome")) {
+            profile = bs_chrome_profile(o.profile, &e);
+            if (!profile)
+                goto error;
+            o.profile = profile;
+        } else if (!live) {
+            profile = o.profile ? bs_ff_profile(o.profile, &e) : bs_ff_default_profile(&e);
+            if (!profile) {
+                if (!o.profile && e.code == BS_USAGE) {
+                    memset(&e, 0, sizeof e);
+                    json_t *profiles = bs_ff_profiles(&e);
+                    char *selection = profiles ? bs_ux_pick(profiles, true, &e) : NULL;
+                    json_decref(profiles);
+                    if (selection) {
+                        profile = bs_ff_profile(selection, &e);
+                        free(selection);
+                    }
+                }
+                if (!profile)
+                    goto error;
+            }
+            o.profile = profile;
+        }
+        json_t *records = NULL;
+        if (sessions_cmd)
+            records = bs_sessions_list(o.browser, profile, &source, &e);
+        else if (passwords_cmd)
+            records = bs_passwords_extract(o.browser, profile, &o, o.url, &source, &e);
+        else if (live)
+            records = bs_live_storage(&o, o.url, &source, &e);
+        else
+            records = bs_storage_extract(o.browser, profile, &o, o.url, &source, &e);
+        if (!records)
+            goto error;
+        const char *key = storage_cmd ? "storage" : sessions_cmd ? "sessions" : "passwords";
+        const char *validation =
+            live ? "live browser storage result; candidates only; server acceptance not tested"
+                 : passwords_cmd
+                       ? "candidates only; passwords not tested against any service"
+                       : "not-tested; persisted candidates only";
+        result = json_pack(
+            "{s:i,s:s,s:s,s:s,s:s,s:O,s:i,s:s,s:O}", "schema_version", 1, "tool_version",
+            BSESS_VERSION, "browser", o.browser, "backend", live ? "live" : "offline", "profile",
+            profile ? profile : "managed", "source", source ? source : json_null(), "count",
+            (int)json_array_size(records), "validation", validation, key, records);
+        json_decref(records);
+        if (!result) {
+            bs_fail(&e, BS_IO, "Out of memory");
+            goto error;
+        }
+        if (o.url && storage_cmd)
+            json_object_set_new(result, "url", json_string(o.url));
+        if (o.url && passwords_cmd)
+            json_object_set_new(result, "url", json_string(o.url));
+        json_t *limits = json_array();
+        json_array_append_new(
+            limits,
+            json_string(live ? "Values come from the selected live tab; DOM/header data and "
+                               "server acceptance are not validated."
+                             : "Persisted data only; live memory-only state and server acceptance "
+                               "are not validated."));
+        json_object_set_new(result, "limitations", limits);
+        if (o.diff && !bs_apply_diff(result, o.diff, &e)) {
+            json_decref(result);
+            result = NULL;
+            goto error;
+        }
+        if (!emit(result, &o, &e))
+            goto error;
+        goto done;
+    }
     bool preset = !strcmp(cmd, "session") || !strcmp(cmd, "cookies");
     bool simple =
         preset || !strcmp(cmd, "tabs") || !strcmp(cmd, "urls") || !strcmp(cmd, "profiles");
@@ -760,6 +997,22 @@ int main(int argc, char **argv)
     if (!bs_command_exists(cmd)) {
         bs_fail(&e, BS_USAGE,
                 "Unknown command; try " BS_APP_NAME " tabs or " BS_APP_NAME " help session");
+        goto error;
+    }
+    if (o.verify && strcmp(cmd, "cookies") && strcmp(cmd, "extract")) {
+        bs_fail(&e, BS_USAGE, "--verify is only valid for cookies/extract");
+        goto error;
+    }
+    if (o.min_score_set && strcmp(cmd, "artifacts")) {
+        bs_fail(&e, BS_USAGE, "--min-score is only valid for artifacts");
+        goto error;
+    }
+    if (o.diff && strcmp(cmd, "cookies") && strcmp(cmd, "session") && strcmp(cmd, "extract")) {
+        bs_fail(&e, BS_USAGE, "--diff is only valid for cookies/session/extract and new extraction commands");
+        goto error;
+    }
+    if (o.relaunch && strcmp(cmd, "cookies") && strcmp(cmd, "session") && strcmp(cmd, "extract")) {
+        bs_fail(&e, BS_USAGE, "--relaunch is only valid for live cookie/session extraction");
         goto error;
     }
     if (preset) {
@@ -815,12 +1068,14 @@ int main(int argc, char **argv)
                 goto error;
             cache_ids("profiles", result);
             if (!strcmp(o.backend, "auto")) {
+#ifndef __APPLE__
                 json_t *managed = managed_profiles(&o, &e);
                 if (!managed)
                     goto error;
                 cache_ids("instances", managed);
                 json_array_extend(result, managed);
                 json_decref(managed);
+#endif
             }
         } else {
             result = !live ? bs_ff_profiles(&e) : managed_profiles(&o, &e);
@@ -1036,7 +1291,8 @@ int main(int argc, char **argv)
     if (!live && !o.context)
         o.context = "0";
     stage = bs_now();
-    cookies = live ? bs_live_cookies(&o, o.url, &source, &e)
+    cookies = live && o.relaunch ? bs_live_relaunch_cookies(&o, o.url, &source, &e)
+              : live ? bs_live_cookies(&o, o.url, &source, &e)
               : !strcmp(o.browser, "chrome")
                   ? bs_chrome_offline_cookies(o.profile, &o, o.url, &source, &e)
                   : bs_ff_cookies(profile, &o, o.url, &source, &e);
@@ -1046,17 +1302,33 @@ int main(int argc, char **argv)
     bs_url scope_url;
     if (!bs_url_parse(o.url, &scope_url, &e))
         goto error;
-    bs_cookie_query query = {&scope_url, o.context, o.name};
+    bs_cookie_query query = {&scope_url, o.context, o.name, o.include_expired};
     json_t *selected = bs_cookie_select(cookies, &query, (double)time(NULL), &e);
     bs_url_free(&scope_url);
     if (!selected)
         goto error;
     json_decref(cookies);
     cookies = selected;
+    {
+        size_t ci = 0;
+        json_t *cookie_record;
+        json_array_foreach(cookies, ci, cookie_record)
+            if (json_is_object(cookie_record) &&
+                !json_object_get(cookie_record, "record_kind"))
+                json_object_set_new(cookie_record, "record_kind",
+                                    json_string("cookie-candidate"));
+    }
+    json_t *verification_summary = NULL;
+    if (o.verify && !bs_verify_cookies(cookies, o.url, o.timeout_ms, &verification_summary, &e)) {
+        json_decref(verification_summary);
+        goto error;
+    }
     stage = bs_now();
     bundles = (o.fetch || o.session) ? bs_session_select(&cookies, &o, &e) : json_array();
-    if (!bundles)
+    if (!bundles) {
+        json_decref(verification_summary);
         goto error;
+    }
     classify_ms = (bs_now() - stage) * 1000;
     struct rusage usage;
     getrusage(RUSAGE_SELF, &usage);
@@ -1092,8 +1364,14 @@ int main(int argc, char **argv)
         json_array_append_new(
             limits, json_string("Only disk-persisted Chrome records; unflushed, memory-only and "
                                 "private cookies may be absent; offline state may be stale."));
-    if (o.cookies)
+    if (o.cookies || cookie_export_format(o.format))
         json_object_set(result, "cookies", cookies);
+    if (verification_summary) {
+        json_object_set(result, "verification", verification_summary);
+        json_object_set_new(result, "validation",
+                            json_string("candidate-vs-verified differential response; "
+                                        "server acceptance and session lifetime are not proven"));
+    }
     if (o.session)
         json_object_set(result, "sessions", bundles);
     json_object_set_new(result, "timings_ms",
@@ -1106,8 +1384,17 @@ int main(int argc, char **argv)
                   (double)usage.ru_utime.tv_sec * 1000 + (double)usage.ru_utime.tv_usec / 1000,
                   "cpu_system_ms",
                   (double)usage.ru_stime.tv_sec * 1000 + (double)usage.ru_stime.tv_usec / 1000));
-    if (!emit(result, &o, &e))
+    if (o.diff && !bs_apply_diff(result, o.diff, &e)) {
+        json_decref(verification_summary);
+        json_decref(result);
+        result = NULL;
         goto error;
+    }
+    if (!emit(result, &o, &e)) {
+        json_decref(verification_summary);
+        goto error;
+    }
+    json_decref(verification_summary);
     goto done;
 error:
     rc = e.code ? e.code : BS_IO;

@@ -228,6 +228,8 @@ static bool begin_job(tui_state *state, request kind, bool redacted)
             set_status(state, "The selected tab metadata is invalid; refresh metadata.");
             return false;
         }
+        if (state->options.include_expired)
+            ARG("--include-expired");
         if (!state->options.url) {
             if (!bs_tab_binding_usable(&binding)) {
                 set_status(state, "The selected tab has no stable ID; refresh metadata.");

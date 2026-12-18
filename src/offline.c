@@ -1156,12 +1156,14 @@ enum column_id {
     C_SESSION,
     C_ORIGIN,
     C_PARTITION,
+    C_CREATION,
+    C_LAST_ACCESSED,
     C_COUNT
 };
 static const char *column_names[C_COUNT] = {
-    "name",        "value",      "host",     "path",      "expiry",
-    "isSecure",    "isHttpOnly", "sameSite", "isSession", "originAttributes",
-    "partitionKey"};
+    "name",        "value",      "host",     "path",           "expiry",
+    "isSecure",    "isHttpOnly", "sameSite", "isSession",      "originAttributes",
+    "partitionKey", "creationTime", "lastAccessed"};
 
 static bool schema(sqlite3 *db, bool fields[C_COUNT], bs_error *e)
 {
@@ -1336,9 +1338,9 @@ static void origin_metadata(const char *origin, json_t **context, json_t **parti
 static json_t *cookie_record(sqlite3_stmt *stmt, bs_error *e)
 {
     static const char *keys[C_COUNT] = {
-        "name",     "value",     "domain",    "path",         "expires",
-        "secure",   "http_only", "same_site", "session_only", "origin_attributes",
-        "partition"};
+        "name",     "value",     "domain",    "path",           "expires",
+        "secure",   "http_only", "same_site", "session_only",   "origin_attributes",
+        "partition", "creation_utc", "last_accessed"};
     json_t *cookie = json_object();
     if (!cookie) {
         bs_fail(e, BS_IO, "Out of memory");
@@ -1351,6 +1353,10 @@ static json_t *cookie_record(sqlite3_stmt *stmt, bs_error *e)
         else if (i == C_EXPIRY)
             v = sqlite3_column_type(stmt, i) == SQLITE_INTEGER
                     ? json_integer(sqlite3_column_int64(stmt, i))
+                    : json_null();
+        else if (i == C_CREATION || i == C_LAST_ACCESSED)
+            v = sqlite3_column_type(stmt, i) == SQLITE_INTEGER
+                    ? json_real((double)sqlite3_column_int64(stmt, i) / 1000000.0)
                     : json_null();
         else if (i == C_SAME) {
             if (sqlite3_column_type(stmt, i) != SQLITE_INTEGER)
@@ -1384,6 +1390,8 @@ static json_t *cookie_record(sqlite3_stmt *stmt, bs_error *e)
             bs_fail(e, BS_SOURCE, "Cookie has a null required field");
             return NULL;
         }
+    if (json_is_true(json_object_get(cookie, "session_only")))
+        json_object_set_new(cookie, "expires", json_null());
     const char *host = json_string_value(json_object_get(cookie, "domain"));
     json_object_set_new(cookie, "host_only", json_boolean(host[0] != '.'));
     json_object_set_new(cookie, "host_only_basis",
@@ -1527,7 +1535,7 @@ static json_t *query_cookies(sqlite3 *db, const bs_options *o, const char *url, 
         bool selected = !context || strtoull(context, NULL, 10) == strtoull(wanted, NULL, 10);
         /* Unknown optional metadata remains unknown, never a fabricated false. */
         /* Container comparison above is numeric, not an accidental string alias. */
-        bs_cookie_query query = {&parts, NULL, NULL};
+        bs_cookie_query query = {&parts, NULL, NULL, o->include_expired};
         if (selected && bs_cookie_applies(&view, &query, (double)time(NULL))) {
             if (json_array_append_new(out, cookie)) {
                 bs_fail(e, BS_IO, "Out of memory");

@@ -24,7 +24,13 @@ static const bs_optdef options[] = {
     {"top-level-site", 0, true, NULL, "Specify the top-level site"},
     {"instance", 0, true, NULL, "Select a managed instance"},
     {"backend", 0, true, "auto offline live", "Select a backend"},
-    {"format", 0, true, "text json ndjson", "Select the output format"},
+    {"format", 0, true, "text json ndjson netscape curl har burp-json env",
+     "Select the output format"},
+    {"include-expired", 0, false, NULL, "Include persisted expired cookies"},
+    {"verify", 0, false, NULL, "Differentially verify selected cookies against target URL"},
+    {"diff", 0, true, NULL, "Compare result with an old NDJSON/JSON baseline"},
+    {"min-score", 0, true, NULL, "Minimum composite score for artifact candidates"},
+    {"relaunch", 0, false, NULL, "Copy profile and launch headless browser for extraction"},
     {"json", 0, false, NULL, "Alias for --format json"},
     {"color", 0, true, "auto always never", "Color human output (default: auto)"},
     {"pick", 0, false, NULL, "Explicit metadata-only TTY profile/tab picker"},
@@ -33,7 +39,11 @@ static const bs_optdef options[] = {
     {"redact", 0, false, NULL, "Hide secret values"},
     {"binary", 0, true, NULL, "Specify a browser executable"},
     {"patterns", 0, true, NULL, "Specify a rule file"},
+#ifdef __APPLE__
+    {"key-store", 0, true, "auto keychain", "Select the normal OS key store"},
+#else
     {"key-store", 0, true, "auto secret-service kwallet", "Select the normal OS key store"},
+#endif
     {"headless", 0, false, NULL, "Launch without a browser window"},
     {"temporary", 0, false, NULL, "Use a temporary managed profile"},
     {"timeout-ms", 0, true, NULL, "Set the operation timeout in milliseconds"},
@@ -50,16 +60,17 @@ typedef struct {
 static const command_def commands[] = {
     {"profiles", ROOT, OTHER},  {"tabs", ROOT, OTHER},       {"urls", ROOT, OTHER},
     {"session", ROOT, OTHER},   {"cookies", ROOT, OTHER},    {"extract", ROOT, OTHER},
-    {"help", ROOT, ROOT},       {"doctor", ROOT, OTHER},     {"completion", ROOT, COMPLETION},
-    {"browser", ROOT, BROWSER}, {"launch", BROWSER, LAUNCH}, {"stop", BROWSER, STOP},
-    {"tui", ROOT, TUI}};
+    {"storage", ROOT, OTHER},   {"sessions", ROOT, OTHER},   {"passwords", ROOT, OTHER},
+    {"artifacts", ROOT, OTHER}, {"help", ROOT, ROOT},        {"doctor", ROOT, OTHER},
+    {"completion", ROOT, COMPLETION}, {"browser", ROOT, BROWSER},
+    {"launch", BROWSER, LAUNCH}, {"stop", BROWSER, STOP},    {"tui", ROOT, TUI}};
 
 static bool tui_option(const bs_optdef *definition)
 {
     static const char *const allowed[] = {"browser",  "profile",   "instance",   "backend",
                                           "tab",      "url",       "context",    "top-level-site",
                                           "patterns", "key-store", "timeout-ms", "color",
-                                          "redact",   "help",      "version"};
+                                          "redact",   "help",      "version",   "include-expired"};
     for (size_t i = 0; i < sizeof allowed / sizeof allowed[0]; ++i)
         if (!strcmp(definition->name, allowed[i]))
             return true;

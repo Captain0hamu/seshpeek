@@ -17,6 +17,7 @@ typedef struct {
 typedef struct {
     const bs_url *url;
     const char *context, *exact_name; /* NULL disables that constraint. */
+    bool include_expired;             /* false: persisted expired records are excluded. */
 } bs_cookie_query;
 
 /* Allocation-free policy; now is Unix time in seconds, not a monotonic clock. */

@@ -5,8 +5,20 @@
 [English](README.en.md) · [Build](BUILDING.md) · [Architecture](ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
 
 
-ブラウザーの保存済みデータや専用 managed instance を調べる C17 CLI。
+ブラウザーや開発環境に保存されたセッション／資格情報を、他ツールへ渡せる形で抽出・エクスポートする C17 CLI。
 自前の TUI `seshui` では、ブラウザー → profile → タブ → session 候補 / Cookie を選んで確認できます。
+
+## 取り扱う対象
+
+- **ブラウザーのセッション状態** — 保存済みタブ / URL、Firefox の session restore、Chrome の SNSS session file。
+- **Cookie** — RFC 6265 の適用判定、scope を保持した Cookie 一覧、Netscape / curl / HAR / Burp JSON / env 出力。
+- **Web storage** — localStorage / IndexedDB / extension storage。offline は Chrome LevelDB / Firefox SQLite、live は管理 instance の選択タブから取得。
+- **保存パスワード** — Chrome `Login Data` / Firefox `logins.json` の候補。復号は OS key store / NSS が利用できる場合のみで、値は候補扱い。
+- **開発環境の資格情報候補** — `~/.aws/credentials`、`.env`、shell history など既知のローカル artifact と token pattern の走査。
+- **差分・検証** — `--verify` の差分 GET、`--diff` による baseline 比較、`--relaunch` による一時 profile copy からの headless 取得。
+
+Cookie・保存パスワード・artifact はすべて候補であり、サーバーが受理した証明ではありません。
+`--verify` は明示指定時だけ対象 URL に差分 GET を送り応答差分を記録しますが、認証成功や session の有効期間を証明しません。
 
 ## TUI
 
@@ -24,15 +36,28 @@ Nix向けの実profileを使わないテスト用:
 ## 使用例
 
 - **タブを整理する** — 保存済み Firefox タブを列挙し、URL をパイプへ渡す。
+- **session を復元する** — `sessions` で Firefox / Chrome の保存済みセッションを列挙する。
 - **scope の違いを調べる** — domain / path / container / partition を混同せず Cookie を確認する。
 - **session 候補を調べる** — framework の既定名や汎用名による候補と根拠を確認する。
+- **Web storage を見る** — `storage` で localStorage / IndexedDB / extension storage を確認する。
+- **保存パスワードの候補を見る** — `passwords` で Chrome / Firefox の保存パスワード候補と復号状態を確認する。
+- **開発環境を走査する** — `artifacts` で既知の資格情報ファイル、`.env`、history 中の token 候補をスコア付きで確認する。
+- **他ツールへ渡す** — 対象 URL に載る Cookie だけを Netscape cookies.txt / curl / HAR / Burp JSON / env で出力する。
+- **差分を確認する** — `--diff old.ndjson` で追加・削除・ローテーションを比較し、`--verify` で差分 GET の応答を確認する。
 - **スクリプトへつなぐ** — 人向けの表示と JSON / NDJSON を用途で選ぶ。
 
 ```bash
 seshpeek tabs
 seshpeek urls
+seshpeek sessions
 seshpeek session --pick
 seshpeek cookies https://example.test/ --name sessionid
+seshpeek cookies https://example.test/app --format netscape > cookies.txt
+seshpeek storage https://example.test/
+seshpeek passwords https://example.test/
+seshpeek artifacts --min-score 50
+seshpeek cookies https://example.test/ --verify
+seshpeek cookies https://example.test/ --diff old.ndjson
 seshpeek session https://example.test/ --json --redact
 ```
 
@@ -66,6 +91,8 @@ nix run github:Captain0hamu/seshpeek#seshui
 ```
 
 ソース build・macOS・対応範囲は [Build](BUILDING.md)、詳細操作は `seshpeek --help`。
+P1〜P3 / 1.0 の新規機能は source に実装済みで、Linux synthetic tests と専用 temp profile を使った Firefox 162 / Google Chrome 159 の合成 loopback smoke を実施しています（実測と未検証範囲は [docs/VALIDATION.ja.md](docs/VALIDATION.ja.md) を正とします）。
+実ブラウザー / 実 Chrome / macOS Keychain の実機検証は未完了です。macOS は Firefox offline / Chrome offline の実験的 source 対応で、managed live は未対応です。
 公開最新版と開発 branch の機能は同一とは限りません。[Releases](https://github.com/Captain0hamu/seshpeek/releases) で版を確認してください。
 
 アンインストール:

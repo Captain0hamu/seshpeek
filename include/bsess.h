@@ -28,12 +28,14 @@ typedef struct {
 typedef struct {
     const char *browser, *profile, *tab, *url, *context, *top_level_site;
     const char *instance, *backend, *format, *output, *binary, *patterns, *key_store;
-    const char *command, *color, *name;
+    const char *command, *color, *name, *diff;
     /* Optional in-process metadata binding, not a CLI filter. Borrowed from
      * the caller's retained tab snapshot through live acquisition. */
     const bs_tab_metadata *tab_binding;
     bool pick, help;
-    bool fetch, all, cookies, session, redact, headless, temporary;
+    bool fetch, all, cookies, session, redact, headless, temporary, include_expired;
+    bool verify, relaunch, min_score_set;
+    double min_score;
     long timeout_ms;
 } bs_options;
 typedef struct {
@@ -87,6 +89,16 @@ json_t *bs_chrome_profiles(bs_error *e);
 char *bs_chrome_profile(const char *selection, bs_error *e);
 json_t *bs_chrome_offline_cookies(const char *profile, const bs_options *o, const char *url,
                                   json_t **source, bs_error *e);
+/* Persisted localStorage / IndexedDB / extension storage readers. */
+json_t *bs_storage_extract(const char *browser, const char *profile, const bs_options *o,
+                           const char *url, json_t **source, bs_error *e);
+json_t *bs_sessions_list(const char *browser, const char *profile, json_t **source, bs_error *e);
+json_t *bs_passwords_extract(const char *browser, const char *profile, const bs_options *o,
+                             const char *url, json_t **source, bs_error *e);
+json_t *bs_artifacts_scan(const bs_options *o, json_t **source, bs_error *e);
+bool bs_verify_cookies(json_t *cookies, const char *url, long timeout_ms, json_t **summary,
+                       bs_error *e);
+bool bs_apply_diff(json_t *result, const char *path, bs_error *e);
 typedef struct {
     unsigned char *data;
     size_t size;
@@ -101,10 +113,14 @@ json_t *bs_private_db_read(const char *path, bs_db_reader reader, void *context,
 
 json_t *bs_live_tabs(const bs_options *o, bs_error *e);
 json_t *bs_live_cookies(const bs_options *o, const char *url, json_t **source, bs_error *e);
+json_t *bs_live_storage(const bs_options *o, const char *url, json_t **source, bs_error *e);
+json_t *bs_live_relaunch_cookies(const bs_options *o, const char *url, json_t **source,
+                                 bs_error *e);
 json_t *bs_live_doctor(const bs_options *o, bs_error *e);
 json_t *bs_browser_launch(const bs_options *o, bs_error *e);
 json_t *bs_browser_stop(const bs_options *o, bs_error *e);
 char *bs_instance_browser(const bs_options *o, bs_error *e);
+bool bs_export_cookies(FILE *f, const json_t *data, const char *format, bs_error *e);
 void bs_ux_render(FILE *f, json_t *data, const bs_options *o);
 bool bs_ux_color(const bs_options *o, int fd);
 void bs_ux_escape(FILE *f, const char *s);
