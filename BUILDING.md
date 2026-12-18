@@ -51,7 +51,7 @@ runtime の managed browser 検証は別 gate です。
 
 ## 配布・install・provenance
 
-- 配布 target は `release.json` の `linux-x86_64` のみ。公開0.5.7 は10 assets / `SHA256SUMS` 9 entries /
+- 配布 target は `release.json` の `linux-x86_64` のみ。公開0.6.0 は10 assets / `SHA256SUMS` 9 entries /
   `PROVENANCE.txt` 付きで、`PROVENANCE.txt` は source と verification/tooling の40桁 commit を記録します。
   `SHA256SUMS` は未署名の破損検出で、署名・notarization・attestation ではありません。
 - release assets は binary、LICENSE、THIRD_PARTY_NOTICES、materials、source archive、`PROVENANCE.txt`、
