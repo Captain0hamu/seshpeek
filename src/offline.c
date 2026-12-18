@@ -399,7 +399,7 @@ char *bs_ff_default_profile(bs_error *e)
 static unsigned char *read_stable(const char *path, size_t *length, struct stat *identity,
                                   bs_error *e)
 {
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
         file_error(e, "Cannot open session snapshot");
         return NULL;
@@ -443,6 +443,178 @@ static unsigned char *read_stable(const char *path, size_t *length, struct stat 
     return data;
 }
 
+/* Firefox session JSON can contain raw DEL/control bytes or \u0000 escapes
+ * inside strings. Jansson rejects both, so normalize them inside strings while
+ * preserving JSON structure and string boundaries. */
+static int hex_digit(unsigned char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+static bool hex4(const unsigned char *data, size_t offset, size_t size, unsigned *value)
+{
+    if (offset + 4 > size)
+        return false;
+    unsigned result = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        int digit = hex_digit(data[offset + i]);
+        if (digit < 0)
+            return false;
+        result = (result << 4) | (unsigned)digit;
+    }
+    *value = result;
+    return true;
+}
+
+static bool sanitize_session_json(const unsigned char *input, size_t size, char **output,
+                                  size_t *out_size, bs_error *e)
+{
+    *output = NULL;
+    *out_size = size;
+    size_t controls = 0, unsafe_escapes = 0;
+    {
+        bool in_string = false;
+        for (size_t i = 0; i < size; ++i) {
+            unsigned char c = input[i];
+            if (!in_string) {
+                if (c == '"')
+                    in_string = true;
+                continue;
+            }
+            if (c == '"') {
+                in_string = false;
+                continue;
+            }
+            if (c == '\\') {
+                unsigned cp = 0;
+                if (i + 1 < size && input[i + 1] == 'u' && hex4(input, i + 2, size, &cp)) {
+                    if (cp == 0 || (cp >= 0xdc00 && cp <= 0xdfff)) {
+                        ++unsafe_escapes;
+                        i += 5;
+                        continue;
+                    }
+                    if (cp >= 0xd800 && cp <= 0xdbff) {
+                        unsigned low = 0;
+                        bool paired = i + 12 <= size && input[i + 6] == '\\' &&
+                                      input[i + 7] == 'u' &&
+                                      hex4(input, i + 8, size, &low) && low >= 0xdc00 &&
+                                      low <= 0xdfff;
+                        if (!paired) {
+                            ++unsafe_escapes;
+                            i += 5;
+                            continue;
+                        }
+                        i += 11;
+                        continue;
+                    }
+                    i += 5;
+                    continue;
+                }
+                if (i + 1 < size)
+                    ++i;
+                continue;
+            }
+            if (c < 0x20 || c == 0x7f)
+                ++controls;
+        }
+    }
+    if (!controls && !unsafe_escapes)
+        return true;
+    if (controls > (SIZE_MAX - size - 6) / 5) {
+        bs_fail(e, BS_IO, "Firefox session JSON is too large to normalize");
+        return false;
+    }
+    char *out = malloc(size + controls * 5 + 1);
+    if (!out) {
+        bs_fail(e, BS_IO, "Out of memory");
+        return false;
+    }
+    static const char hex[] = "0123456789abcdef";
+    size_t used = 0;
+    bool in_string = false;
+    for (size_t i = 0; i < size; ++i) {
+        unsigned char c = input[i];
+        if (!in_string) {
+            if (c == '"')
+                in_string = true;
+            out[used++] = (char)c;
+            continue;
+        }
+        if (c == '"') {
+            in_string = false;
+            out[used++] = (char)c;
+            continue;
+        }
+        if (c == '\\') {
+            unsigned cp = 0;
+            if (i + 1 < size && input[i + 1] == 'u' && hex4(input, i + 2, size, &cp)) {
+                if (cp == 0) {
+                    memcpy(out + used, "\\ufffd", 6);
+                    used += 6;
+                    i += 5;
+                    continue;
+                }
+                if (cp >= 0xd800 && cp <= 0xdbff) {
+                    unsigned low = 0;
+                    bool paired = i + 12 <= size && input[i + 6] == '\\' &&
+                                  input[i + 7] == 'u' &&
+                                  hex4(input, i + 8, size, &low) && low >= 0xdc00 &&
+                                  low <= 0xdfff;
+                    if (!paired) {
+                        memcpy(out + used, "\\ufffd", 6);
+                        used += 6;
+                        i += 5;
+                        continue;
+                    }
+                    memcpy(out + used, input + i, 12);
+                    used += 12;
+                    i += 11;
+                    continue;
+                }
+                if (cp >= 0xdc00 && cp <= 0xdfff) {
+                    memcpy(out + used, "\\ufffd", 6);
+                    used += 6;
+                    i += 5;
+                    continue;
+                }
+                memcpy(out + used, input + i, 6);
+                used += 6;
+                i += 5;
+                continue;
+            }
+            if (i + 1 < size) {
+                out[used++] = '\\';
+                out[used++] = (char)input[++i];
+                continue;
+            }
+            out[used++] = (char)c;
+            continue;
+        }
+        if (c == 0) {
+            memcpy(out + used, "\\ufffd", 6);
+            used += 6;
+        } else if (c < 0x20 || c == 0x7f) {
+            out[used++] = '\\';
+            out[used++] = 'u';
+            out[used++] = '0';
+            out[used++] = '0';
+            out[used++] = hex[c >> 4];
+            out[used++] = hex[c & 15];
+        } else
+            out[used++] = (char)c;
+    }
+    out[used] = 0;
+    *output = out;
+    *out_size = used;
+    return true;
+}
+
 static json_t *load_session(const char *path, bool compressed, char gen[32], bs_error *e)
 {
     size_t size = 0;
@@ -484,7 +656,16 @@ static json_t *load_session(const char *path, bool compressed, char gen[32], bs_
         plain[length] = 0;
     }
     json_error_t je;
-    json_t *root = json_loadb(plain, length, JSON_REJECT_DUPLICATES, &je);
+    size_t sanitized_size = length;
+    char *sanitized = NULL;
+    if (!sanitize_session_json((const unsigned char *)plain, length, &sanitized,
+                               &sanitized_size, e)) {
+        free(plain);
+        return NULL;
+    }
+    json_t *root =
+        json_loadb(sanitized ? sanitized : plain, sanitized_size, JSON_REJECT_DUPLICATES, &je);
+    free(sanitized);
     free(plain);
     if (!root || !json_is_array(json_object_get(root, "windows"))) {
         json_decref(root);
@@ -793,7 +974,7 @@ static void end_signals(signal_scope *scope)
 static bool copy_file(const char *from, const char *to, const struct stat *expected,
                       unsigned long long *copied_bytes, db_read_control *control, bs_error *e)
 {
-    int in = open(from, O_RDONLY | O_CLOEXEC | O_NOFOLLOW), out = -1;
+    int in = open(from, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK), out = -1;
     bool ok = false;
     struct stat before, after;
     if (in < 0) {
