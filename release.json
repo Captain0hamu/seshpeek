@@ -3,7 +3,7 @@
   "name": "seshpeek",
   "legacy_name": "bsess",
   "tui_name": "seshui",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "repository": "Captain0hamu/seshpeek",
   "env_prefix": "SESHPEEK",
   "runtime_namespace": "bsess",
