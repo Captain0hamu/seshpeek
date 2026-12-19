@@ -59,6 +59,16 @@ nix develop "$VERIFICATION_DIR#tests" -c python3 "$VERIFICATION_DIR/tools/verify
 異なる mode / SHA / sanitizer 設定には別の build directory を使います。
 結果と両 commit は `BUILD_DIR/verification-evidence.json` に記録されます。
 
+実 keyring / NSS の smoke は合成一時 profile だけを使い、隔離 D-Bus session 内で
+gnome-keyring と NSS tools を起動します。`#browsers` 環境で実行します。
+
+```sh
+nix develop "$VERIFICATION_DIR#browsers" --no-write-lock-file -c \
+  python3 "$VERIFICATION_DIR/tests/smoke_passwords.py" /absolute/path/to/seshpeek
+nix develop "$VERIFICATION_DIR#browsers" --no-write-lock-file -c \
+  python3 "$VERIFICATION_DIR/tests/smoke_chrome_relaunch.py" /absolute/path/to/seshpeek
+```
+
 ## portable / export
 
 ```sh

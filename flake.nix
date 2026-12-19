@@ -85,11 +85,13 @@
               DEMO_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono.ttf";
             };
             browsers = pkgs.mkShell ({
-              packages = tests ++ [ pkgs.firefox pkgs.geckodriver ] ++
+              packages = tests ++ [ pkgs.firefox pkgs.geckodriver pkgs.nss pkgs.nss.tools pkgs.libsecret ] ++
                 pkgs.lib.optionals (system == "x86_64-linux") [ pkgs.google-chrome ];
               BSESS_TEST_PYTHON = "${python}/bin/python3";
               DEMO_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono.ttf";
               BSESS_FIREFOX_BINARY = "${pkgs.firefox}/bin/firefox";
+              BSESS_NSS_LIBRARY = "${pkgs.nss}/lib/libnss3.so";
+              BSESS_NSS_TOOLS = "${pkgs.nss.tools}/bin";
             } // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
               BSESS_CHROME_BINARY = "${pkgs.google-chrome}/bin/google-chrome-stable";
             });
