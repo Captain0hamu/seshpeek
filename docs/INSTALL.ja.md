@@ -1,6 +1,6 @@
 # Install / update / rollback / uninstall
 
-[0.5.6 を公開済み](https://github.com/Captain0hamu/seshpeek/releases/tag/v0.5.6)。配布 binary / installer の対象は Linux x86_64。
+[0.6.1 を公開済み](https://github.com/Captain0hamu/seshpeek/releases/tag/v0.6.1)。配布 binary / installer の対象は Linux x86_64。
 リリース定義は [release.json](../release.json) を正とする。公開当時の検証記録は [VALIDATION](VALIDATION.ja.md) を参照し、
 この文書では公開 release assets、検証済み local assets、source/CMake install、Nix を区別する。
 開発 working tree の変更は公開済み release の検証・provenance に含まれない。
@@ -23,14 +23,14 @@
 - 署名・notarization は提供していない。`SHA256SUMS` は同じ配布元の unsigned checksum で、
   破損検出であり署名者の真正性を保証しない。署名済みとは表示しない。
 
-0.5.6 の asset names（通常の release asset 10件、`SHA256SUMS` は自身を除く9 entries）:
+0.6.1 の asset names（通常の release asset 10件、`SHA256SUMS` は自身を除く9 entries）:
 
 ```text
-seshpeek-0.5.6-linux-x86_64
-seshpeek-0.5.6-linux-x86_64.LICENSE
-seshpeek-0.5.6-linux-x86_64.THIRD_PARTY_NOTICES
-seshpeek-0.5.6-linux-x86_64-materials.tar.gz
-seshpeek-0.5.6-source.tar.gz
+seshpeek-0.6.1-linux-x86_64
+seshpeek-0.6.1-linux-x86_64.LICENSE
+seshpeek-0.6.1-linux-x86_64.THIRD_PARTY_NOTICES
+seshpeek-0.6.1-linux-x86_64-materials.tar.gz
+seshpeek-0.6.1-source.tar.gz
 PROVENANCE.txt
 SHA256SUMS
 install.sh
@@ -52,20 +52,20 @@ TUI 対応 binary が bounded capability probe を通った場合だけ `seshui`
 Nix、compiler、管理者権限は通常利用に不要。
 
 <a name="公開030の-network-install"></a>
-### 公開0.5.6の network install
+### 公開0.6.1の network install
 
-[Release](https://github.com/Captain0hamu/seshpeek/releases/tag/v0.5.6) の固定 version の `install.sh` を
+[Release](https://github.com/Captain0hamu/seshpeek/releases/tag/v0.6.1) の固定 version の `install.sh` を
 file として保存する。Main や別 version の script を混用しない。
-0.3.0 tag の installer は PATH 自動設定以前の別 script であり、0.5.6 の手順には使わない。
+0.3.0 tag の installer は PATH 自動設定以前の別 script であり、0.6.1 の手順には使わない。
 Download と実行を分離し、`curl | sh` は使わない。
 
 ```bash
-curl -fL -o seshpeek-install-0.5.6.sh \
-  https://github.com/Captain0hamu/seshpeek/releases/download/v0.5.6/install.sh
-less seshpeek-install-0.5.6.sh
-sh seshpeek-install-0.5.6.sh --version 0.5.6 --prefix "$HOME/.local" \
+curl -fL -o seshpeek-install-0.6.1.sh \
+  https://github.com/Captain0hamu/seshpeek/releases/download/v0.6.1/install.sh
+less seshpeek-install-0.6.1.sh
+sh seshpeek-install-0.6.1.sh --version 0.6.1 --prefix "$HOME/.local" \
   --path auto --shell bash --dry-run
-sh seshpeek-install-0.5.6.sh --version 0.5.6 --prefix "$HOME/.local" \
+sh seshpeek-install-0.6.1.sh --version 0.6.1 --prefix "$HOME/.local" \
   --path auto --shell bash
 export PATH="$HOME/.local/bin:$PATH"
 seshpeek --version
@@ -94,7 +94,7 @@ seshpeek --version
 seshpeek --help
 ```
 
-現行0.5.6 installer は `--path auto` のときだけ shell startup / PATH を自動編集する。
+現行0.6.1 installer は `--path auto` のときだけ shell startup / PATH を自動編集する。
 sudo、browser 設定変更、既存 profile の移動、daemon 常駐は行わない。
 Network mode も固定 version と HTTPS / checksum を使う。install は `SHA256SUMS` と binary / LICENSE /
 THIRD_PARTY_NOTICES を検証してから generation を原子に切り替える。
@@ -137,7 +137,7 @@ Source install は installer を呼ばず、PATH 自動設定も使わない。
 <a name="開発版-main-installer-所有の-path-設定"></a>
 ### Installer 所有の PATH 設定
 
-公開0.5.6と main の installer は `--path auto|print|none` と `--shell bash|zsh|fish` を使える。
+公開0.6.1と main の installer は `--path auto|print|none` と `--shell bash|zsh|fish` を使える。
 0.3.0 tag の script には PATH 自動設定がない。固定 version の script と main の script は同一とは限らないため、
 `install.sh --help` で flags を確認し、内容を読んだ上で version の一致する assets を指定する。
 
@@ -181,7 +181,7 @@ Rollback は startup file を変更しない。Uninstall の既定 `auto` は検
 周囲のユーザー設定と小さな所有記録を残す。編集済み / unsafe な設定は診断して保持する。
 `--uninstall --path print` / `none` は PATH cleanup も行わない。
 現在開いている shell の PATH は uninstall 後も自動変更されない。
-公開0.5.6 を含む installer の PATH / lifecycle 検証記録は [VALIDATION](VALIDATION.ja.md) を参照する。
+公開0.6.1 を含む installer の PATH / lifecycle 検証記録は [VALIDATION](VALIDATION.ja.md) を参照する。
 
 ## 2. 通常の Linux source install
 
@@ -244,7 +244,7 @@ Canonical root の作成・退役・復旧・EXIT cleanup は同じ stable prefi
 
 ## provenance と完全性確認
 
-配布元の `SHA256SUMS` は0.5.6では自身を除く9 entries を持ち、binary を含む全 asset の破損検出に使う。
+配布元の `SHA256SUMS` は0.6.1では自身を除く9 entries を持ち、binary を含む全 asset の破損検出に使う。
 Installer 自身も network / `--artifact-dir` mode で `SHA256SUMS` と binary / LICENSE / THIRD_PARTY_NOTICES を検証するが、
 source / materials / `PROVENANCE.txt` は install 時に取得・検証しない。配布物全体を保存して監査する場合は、
 全 asset を同じ directory に置いて次を実行する。

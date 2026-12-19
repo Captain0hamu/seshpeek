@@ -9,6 +9,22 @@
 手元の `main` は fork の `fix/firefox-sessionstore-cookies` を merge した `4aecafb` で、これは `45a0a20` 以降の未 push merge。
 公開文書の index は [README.ja.md](README.ja.md)。以下の各節は実施時点の記録としてそのまま保持する。
 
+## Release 0.6.1 prep（2026-12-20）
+
+- prep 時点の pair: main `082b86bbb2698229ec060fbfe7add9a6b5c9d617`（cleanup / release prep commit pending）、
+  verification `b07ea14b1c0aa9523b971893e119073f22e7f41a`（cleanup commit pending）。
+  `release.json` の version は `0.6.1`。公開 tag / assets は未作成・未公開で、以下の記録は 0.6.1 公開時点のものではない。
+- 0.6.0（main `10048b3` / verification `1d9c2c3`）以降の変更:
+  - PR #5（mydd7）: Firefox offline の sessionstore 保存 Cookie 補完。`originAttributes` の scope 正規化、
+    重複判定、DB/snapshot 同一 scope の統合を修正し、`tests/test_sessionstore_cookies.py` を追加。
+  - 選択 docs（README.ja / VALIDATION.ja / INSTALL.ja / DARWIN_EXPERIMENTAL.ja / CHROME_OFFLINE.ja）を tracked 化。
+  - 通常の functional / runtime tests を application repo の `tests/` へ移行。
+  - テスト環境の軽量化と CI 整理（installer shard、ASan/portability の選択、workflow pin 検査など）。
+  - `src/offline.c` の sessionstore 部分を `src/offline_sessionstore.c` / `src/offline_internal.h` に分割
+    （`eb3045e`）。分割後に Release 31/31、ASan/UBSan 20/20 を再実行して pass。
+- ローカル検証は既存の main / verification pair の実測を下記に保持し、0.6.1 固定 pair の release CI・
+  配布 gate の結果は公開後に追記する（現時点では未実施）。
+
 ## PR #5 / 通常テストの main 移行・docs 公開（2026-12-20）
 
 - main: `f2a292baec32f404c6b5182d792935b437500781`、verification: `b07ea14b1c0aa9523b971893e119073f22e7f41a`。
