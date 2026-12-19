@@ -24,27 +24,41 @@ CI / release の clean checkout・exact SHA・provenance 検査を代替しま�
 
 ## テストを編集・追加する場合
 
-テスト・配布用 Python は同じ repository の検証 branch 側に置き、アプリ本体へ戻しません。
-取得した checkout で作業 branch を作れます（`.cache/` はアプリ側 Git の対象外）。
+通常の functional / runtime tests（C harness と runtime Python suite）は
+application repo の `tests/` に置き、`tests/register_tests.cmake` で登録します。
+検証 checkout を編集しなくても、main 側の変更だけで機能テストを追加・修正できます。
 
 ```sh
-git -C .cache/verification switch -c my-test-change
-# .cache/verification/tests/ を編集
+# 例: tests/test_cli.py や tests/test_tui.py を編集
+./dev test --nix --test 'integration|tui'
+./dev test --nix --sanitize --test 'offline-extra|integration'
+```
+
+release / installer / smoke / 検証ツールの tests（`test_release.py`、`test_installer.py`、
+`test_audit.py`、`test_develop.py`、`test_demo.py`、`test_real_firefox_check.py`、
+`smoke_*.py` など）は検証 checkout の `tests/` に残し、検証側
+`cmake/register_tests.cmake` で登録します。検証側を編集する場合は取得した checkout で
+作業 branch を作れます（`.cache/` はアプリ側 Git の対象外）。
+
+```sh
+git -C .cache/verification switch -c my-verification-change
+# .cache/verification/tests/ や .cache/verification/cmake/register_tests.cmake を編集
 ./dev test --nix --verification .cache/verification
 # 別の検証 checkout も指定可能。指定先への fetch / checkout は行わない
 ./dev test --verification /path/to/verification --test tui
 ```
 
-既存 suite の登録は検証側 `cmake/register_tests.cmake` が唯一の正です。
-新規 test もそこで登録します。main / verification の PR と最終 SHA ペアの固定は
-maintainer が統合時に扱います。自動 cache の branch や編集は勝手に破棄しません。
+検証側 `cmake/register_tests.cmake` は共通 helper と検証専用 test を登録し、
+application 側 `tests/register_tests.cmake` を include します。main / verification の PR と
+最終 SHA ペアの固定は maintainer が統合時に扱います。自動 cache の branch や編集は
+勝手に破棄しません。
 
 合成 fixture のみ使用し、実 profile・Cookie/token・個人 URL・capture を commit しないでください。
 デモは `./dev demo -- --binary /path/to/seshpeek --run` で合成データだけの TUI を起動します。
 
 ## 選択・分類の変更先
 
-| 変更する意味 | アプリ側 | 検証側 |
+| 変更する意味 | 実装 | 主な functional tests（application `tests/`） |
 |---|---|---|
 | domain / path / security / expiry / context の選択 | `src/cookie.c` | Cookie core tests、`test_offline_extra.py` / `test_chrome_offline.py` / `test_live_protocol.py` |
 | normalized JSON と borrowed view の境界 | `src/cookie_json.c` | 境界 tests、任意の追加 field / null / 順序の回帰確認 |
