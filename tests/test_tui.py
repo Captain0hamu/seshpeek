@@ -21,7 +21,8 @@ import unittest
 from unittest.mock import patch
 
 # test_cli consumes the executable argument, but does not run its unittest suite.
-from test_cli import BINARY, fixture, mozlz4
+from fixtures import fixture, mozlz4
+from test_cli import BINARY
 
 
 ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")

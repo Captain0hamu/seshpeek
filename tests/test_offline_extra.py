@@ -1,5 +1,4 @@
 """Synthetic-only offline backend tests; run inside `nix develop`."""
-import ctypes
 import itertools
 import json
 import os
@@ -13,6 +12,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from fixtures import mozlz4_compressed
 from source_context import source_root
 
 
@@ -71,14 +71,6 @@ class OfflineTests(unittest.TestCase):
                         str(ROOT / "src/cookie.c"), str(ROOT / "src/cookie_json.c"),
                         str(ROOT / "src/platform_posix.c"), str(ROOT / "src/platform_linux.c"),
                         "-o", str(cls.driver), *flags], check=True)
-        libdir = subprocess.check_output(
-            ["pkg-config", "--variable=libdir", "liblz4"], text=True).strip()
-        cls.lz4 = ctypes.CDLL(str(Path(libdir) / "liblz4.so"))
-        cls.lz4.LZ4_compressBound.argtypes = [ctypes.c_int]
-        cls.lz4.LZ4_compressBound.restype = ctypes.c_int
-        cls.lz4.LZ4_compress_default.argtypes = [
-            ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
-        cls.lz4.LZ4_compress_default.restype = ctypes.c_int
 
     @classmethod
     def tearDownClass(cls):
@@ -116,14 +108,9 @@ class OfflineTests(unittest.TestCase):
             root = {"windows": [{"tabs": [{"index": 1, "userContextId": 4,
                     "entries": [{"url": "https://fixture.test/current", "title": "synthetic"},
                                 {"url": "https://fixture.test/forward"}]}]}]}
-        raw = json.dumps(root).encode()
-        cap = self.lz4.LZ4_compressBound(len(raw))
-        output = ctypes.create_string_buffer(cap)
-        n = self.lz4.LZ4_compress_default(raw, output, len(raw), cap)
-        self.assertGreater(n, 0)
         path = self.profile / file
         path.parent.mkdir(exist_ok=True, parents=True)
-        path.write_bytes(b"mozLz40\0" + struct.pack("<I", len(raw)) + output.raw[:n])
+        path.write_bytes(mozlz4_compressed(root))
         return path
 
     def database(self, optional=True, wal=False):

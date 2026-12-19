@@ -18,56 +18,7 @@ import unittest
 # be symlinks into a versioned payload that has no sibling seshui alias.
 BINARY = str(Path(sys.argv.pop(1)).absolute())
 
-
-def mozlz4(value):
-    raw = json.dumps(value).encode()
-    n = len(raw)
-    extension = bytearray()
-    if n >= 15:
-        remaining = n - 15
-        while remaining >= 255:
-            extension.append(255)
-            remaining -= 255
-        extension.append(remaining)
-    return b"mozLz40\0" + struct.pack("<I", n) + bytes([min(n, 15) << 4]) + extension + raw
-
-
-def fixture(profile, optional=True):
-    profile.mkdir(exist_ok=True)
-    backup = profile / "sessionstore-backups"
-    backup.mkdir()
-    session = {"windows": [{"tabs": [{
-        "entries": [
-            {"url": "https://example.test/old", "title": "Old"},
-            {"url": "https://example.test/app/page?private=TEST-QUERY", "title": "Fixture\x1b[2J"},
-        ], "index": 2, "userContextId": 0,
-    }]}]}
-    (backup / "recovery.jsonlz4").write_bytes(mozlz4(session))
-    db = sqlite3.connect(profile / "cookies.sqlite")
-    extras = (", sameSite INTEGER, isPartitionedAttributeSet INTEGER, creationTime INTEGER, "
-              "lastAccessed INTEGER, isSession INTEGER") if optional else ""
-    db.execute("CREATE TABLE moz_cookies (host TEXT,path TEXT,name TEXT,value TEXT,"
-               "expiry INTEGER,isSecure INTEGER,isHttpOnly INTEGER,originAttributes TEXT" + extras + ")")
-    now = int(time.time())
-    rows = [
-        (".example.test", "/", "sessionid", "TEST-SESSION-ONLY", now + 3600, 1, 1, ""),
-        ("example.test", "/", "csrftoken", "TEST-CSRF-ONLY", now + 3600, 1, 0, ""),
-        ("example.test", "/app", "auth_token", "TEST-AUTH-ONLY", now + 3600, 1, 1, ""),
-        ("example.test", "/", "theme", "TEST-PREFERENCE", now + 3600, 0, 0, ""),
-        ("other.test", "/", "sid", "TEST-OTHER-SITE", now + 3600, 0, 0, ""),
-        ("example.test", "/apple", "sid", "TEST-WRONG-PATH", now + 3600, 0, 0, ""),
-        ("example.test", "/", "expired", "TEST-EXPIRED", now - 3600, 0, 0, ""),
-        ("example.test", "/", "sid", "TEST-OTHER-CONTAINER", now + 3600, 0, 0, "^userContextId=2"),
-    ]
-    for index, row in enumerate(rows):
-        if optional:
-            stamp = (now + index) * 1_000_000
-            data = row + (0, 0, stamp, stamp, 0)
-        else:
-            data = row
-        db.execute("INSERT INTO moz_cookies VALUES (" + ",".join("?" for _ in data) + ")", data)
-    db.commit()
-    return db
+from fixtures import fixture, mozlz4  # noqa: E402  re-exported for sibling tests
 
 
 class CLI(unittest.TestCase):

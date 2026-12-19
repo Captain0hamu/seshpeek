@@ -4,29 +4,14 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-import struct
 import subprocess
 import sys
 import tempfile
 import unittest
 
+from fixtures import mozlz4
+
 BINARY = str(Path(sys.argv.pop(1)).resolve())
-
-
-def mozlz4_literal(value):
-    """Encode a synthetic mozLz4 fixture using a literal-only LZ4 block."""
-    raw = value if isinstance(value, (bytes, bytearray)) else json.dumps(value).encode()
-    raw = bytes(raw)
-    size = len(raw)
-    extension = bytearray()
-    if size >= 15:
-        remaining = size - 15
-        while remaining >= 255:
-            extension.append(255)
-            remaining -= 255
-        extension.append(remaining)
-    return (b"mozLz40\0" + struct.pack("<I", size) + bytes([min(size, 15) << 4])
-            + bytes(extension) + raw)
 
 
 def default_origin_attributes(**overrides):
@@ -85,7 +70,7 @@ class SessionStoreCookies(unittest.TestCase):
             path = profile / snapshot_file
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(raw_snapshot if raw_snapshot is not None
-                             else mozlz4_literal(snapshot))
+                             else mozlz4(snapshot))
         return profile
 
     def db_row(self, name, value="db-value", host=".example.test", path="/",
@@ -486,9 +471,9 @@ class SessionStoreCookies(unittest.TestCase):
         self.assertEqual([cookie["name"] for cookie in report["cookies"]], ["dbrow"])
         self.assert_session_metadata(report["source"], "moz_cookies", 0, 0, 0, present=False)
 
-        for index, raw in enumerate((b"garbage", mozlz4_literal(b"{not json"),
-                                     mozlz4_literal({"windows": [], "cookies": {}}),
-                                     mozlz4_literal({"windows": []}))):
+        for index, raw in enumerate((b"garbage", mozlz4(b"{not json"),
+                                     mozlz4({"windows": [], "cookies": {}}),
+                                     mozlz4({"windows": []}))):
             with self.subTest(case=index):
                 profile = self.profile(f"malformed-{index}", rows=rows, raw_snapshot=raw)
                 report = self.report("cookies", "https://example.test/", "-b", "firefox",
@@ -522,7 +507,7 @@ class SessionStoreCookies(unittest.TestCase):
 
         fallback = self.profile("fallback", rows=rows, raw_snapshot=b"garbage")
         previous = fallback / "sessionstore-backups" / "previous.jsonlz4"
-        previous.write_bytes(mozlz4_literal({
+        previous.write_bytes(mozlz4({
             "windows": [],
             "cookies": [{
                 "host": "example.test",

@@ -4,12 +4,13 @@ import json
 import os
 from pathlib import Path
 import stat
-import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+
+from fixtures import mozlz4
 
 
 BINARY = str(Path(sys.argv.pop(1)).resolve())
@@ -25,17 +26,9 @@ class RuntimePaths(unittest.TestCase):
         self.profile = self.home / "synthetic-profile"
         backups = self.profile / "sessionstore-backups"
         backups.mkdir(parents=True)
-        data = json.dumps({"windows": [{"tabs": [{"entries": [{
+        (backups / "recovery.jsonlz4").write_bytes(mozlz4({"windows": [{"tabs": [{"entries": [{
             "url": "https://synthetic.invalid/", "title": "Synthetic"
-        }], "index": 1}]}]}).encode()
-        remaining = len(data) - 15
-        extension = bytearray()
-        while remaining >= 255:
-            extension.append(255)
-            remaining -= 255
-        extension.append(remaining)
-        (backups / "recovery.jsonlz4").write_bytes(
-            b"mozLz40\0" + struct.pack("<I", len(data)) + b"\xf0" + extension + data)
+        }], "index": 1}]}]}))
         self.base = self.root / "temporary"
         self.base.mkdir(mode=0o700)
         self.env = dict(os.environ, HOME=str(self.home), TMPDIR=str(self.base),

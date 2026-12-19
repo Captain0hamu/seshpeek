@@ -13,10 +13,7 @@ from source_context import source_root
 BINARY = Path(sys.argv.pop(1)).resolve()
 ROOT = source_root(required=("cmake/sync_brand.cmake", "cmake/brand.h.in"))
 RELEASE = json.loads((ROOT / "release.json").read_text())
-_argv = sys.argv[:]
-sys.argv = [sys.argv[0], str(BINARY)]
-import test_cli as fixtures
-sys.argv = _argv
+import fixtures
 
 
 class Branding(unittest.TestCase):

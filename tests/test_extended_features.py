@@ -17,6 +17,8 @@ import threading
 import time
 import unittest
 
+from fixtures import mozlz4_compressed
+
 BINARY = str(Path(sys.argv.pop(1)).resolve())
 
 
@@ -103,37 +105,6 @@ def sstable(entries, compressed=False):
     return data_block + index_block + footer
 
 
-def mozlz4(raw):
-    import ctypes
-    import ctypes.util
-    import glob
-    names = [ctypes.util.find_library("lz4"), "liblz4.so.1", "liblz4.so"]
-    candidates = [name for name in names if name]
-    candidates += glob.glob("/nix/store/*-lz4-*/lib/liblz4.so")
-    candidates += glob.glob("/nix/store/*-lz4-*/lib/liblz4.so.*")
-    candidates += glob.glob("/usr/lib/*/liblz4.so*") + glob.glob("/usr/lib/liblz4.so*")
-    candidates += glob.glob("/lib/*/liblz4.so*") + glob.glob("/lib/liblz4.so*")
-    candidates += glob.glob("/usr/lib64/liblz4.so*") + glob.glob("/lib64/liblz4.so*")
-    lib = None
-    for candidate in candidates:
-        try:
-            lib = ctypes.CDLL(candidate)
-            break
-        except OSError:
-            continue
-    if lib is None:
-        raise RuntimeError("liblz4 is required for synthetic mozlz4 fixtures")
-    lib.LZ4_compressBound.argtypes = [ctypes.c_int]
-    lib.LZ4_compressBound.restype = ctypes.c_int
-    lib.LZ4_compress_default.argtypes = [ctypes.c_char_p, ctypes.c_char_p,
-                                          ctypes.c_int, ctypes.c_int]
-    lib.LZ4_compress_default.restype = ctypes.c_int
-    bound = lib.LZ4_compressBound(len(raw))
-    out = ctypes.create_string_buffer(bound)
-    size = lib.LZ4_compress_default(raw, out, len(raw), bound)
-    return b"mozLz40\x00" + struct.pack("<I", len(raw)) + out.raw[:size]
-
-
 def b64url(data):
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 
@@ -217,9 +188,9 @@ class Extended(unittest.TestCase):
         # Sessions renderer uses the compact tab fields.
         profile_sessions = self.root / "ff-sessions"
         backup = profile_sessions / "sessionstore-backups"; backup.mkdir(parents=True)
-        (backup / "recovery.jsonlz4").write_bytes(mozlz4(json.dumps({"windows": [{"tabs": [{
+        (backup / "recovery.jsonlz4").write_bytes(mozlz4_compressed({"windows": [{"tabs": [{
             "entries": [{"url": "https://example.test/session", "title": "Synthetic"}],
-            "index": 1, "userContextId": 0}]}]}).encode()))
+            "index": 1, "userContextId": 0}]}]}))
         sessions = self.command("sessions", "-b", "firefox", "--profile", str(profile_sessions),
                                 "--color", "never", env=env).stdout
         self.assertIn("Sessions (1)", sessions)
@@ -308,8 +279,8 @@ class Extended(unittest.TestCase):
         old = json.dumps({"windows": [{"tabs": [{"entries": [
             {"url": "https://example.test/stale", "title": "stale"}], "index": 1,
             "userContextId": 0}]}]}).encode()
-        (backups / "recovery.jsonlz4").write_bytes(mozlz4(fresh))
-        (backups / "previous.jsonlz4").write_bytes(mozlz4(old))
+        (backups / "recovery.jsonlz4").write_bytes(mozlz4_compressed(fresh))
+        (backups / "previous.jsonlz4").write_bytes(mozlz4_compressed(old))
         tabs = json.loads(self.command("tabs", "-b", "firefox", "--profile", str(profile),
                                        "--format", "json").stdout)
         self.assertEqual([t["url"] for t in tabs], ["https://example.test/fresh"])

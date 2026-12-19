@@ -17,13 +17,8 @@ import termios
 import time
 import unittest
 
-# test_cli consumes its executable argument on import. Restore unittest's argv
-# afterwards and import only its fixture helpers, not its TestCase class.
 BINARY = str(Path(sys.argv.pop(1)).resolve())
-_argv = sys.argv[:]
-sys.argv = [sys.argv[0], BINARY]
-import test_cli as fixtures
-sys.argv = _argv
+import fixtures
 
 URL = "https://example.test/app/page"
 SECRETS = ("TEST-SESSION-ONLY", "TEST-AUTH-ONLY", "TEST-CSRF-ONLY")
