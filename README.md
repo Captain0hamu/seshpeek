@@ -1,7 +1,7 @@
 # seshpeek 検証・配布ツール
 
 0.6.x アプリケーションの検証ツールです。runtime のソース・リリース情報は保持しません。
-この root に対する `cmake -S .` ではなく、外部 source を指定します。[MIT License](LICENSE)。
+この root に対する `cmake -S .` ではなく、外部 source を指定します。[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)。
 
 ## 日常の編集・テスト（dirty working tree 可）
 

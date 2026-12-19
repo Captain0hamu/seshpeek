@@ -428,7 +428,7 @@ class ReleaseTests(unittest.TestCase):
                 original = path.read_bytes()
                 path.write_text('Not the approved MIT license')
                 self.refresh_hashes()
-                self.assertIn('approved root MIT LICENSE', self.build(ok=False).stderr)
+                self.assertIn('approved root MITNC-1.0 LICENSE', self.build(ok=False).stderr)
                 path.write_bytes(original)
 
     def add_component(self, kind, evidence=True):

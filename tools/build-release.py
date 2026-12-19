@@ -124,7 +124,7 @@ def validate_materials(materials, binary, value, source, legacy=False):
         raise ValueError('Materials application release.json does not match current release config')
     approved_license = (source / 'LICENSE').read_bytes()
     if any(files[name].read_bytes() != approved_license for name in ('LICENSE', 'source/application/LICENSE')):
-        raise ValueError('Materials LICENSE does not match the approved root MIT LICENSE')
+        raise ValueError('Materials LICENSE does not match the approved root MITNC-1.0 LICENSE')
     if not legacy or 'build/provenance.json' in files:
         validate_provenance(materials)
     exported_binaries = [files[name] for name in ('bin/seshpeek', 'bin/bsess') if name in files]

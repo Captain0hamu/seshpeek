@@ -345,7 +345,7 @@ def main():
     copy(lgpl3, notice_root / 'LGPL-3.0.txt')
     copy(gpl3, notice_root / 'GPL-3.0.txt')
     (output / 'LICENSE-ROUTE.txt').write_text(
-        'The application source remains under its MIT LICENSE. Third-party code retains\n'
+        'The application source remains under its MITNC-1.0 LICENSE. Third-party code retains\n'
         'its own terms and notices. No blanket legal-compliance certification is made.\n\n'
         'For LGPL-2.1-or-later components, this static combination uses the permitted\n'
         'LGPL version 3 route, not an LGPL-2.1-only assumption; OpenSSL is Apache-2.0.\n'
@@ -378,7 +378,7 @@ def main():
         'it never modifies the shipped inputs. These tools/tests are not runtime dependencies.\n'
         'An LD override requires a compatible linker. Debian\'s older ld failed offline tests;\n'
         'the exact failure mechanism was not diagnosed. Use the shipped verified linker.\n'
-        'The supporting ld tool is GPL-3.0-or-later, separate from the MIT application; its\n'
+        'The supporting ld tool is GPL-3.0-or-later, separate from the MITNC-1.0 application; its\n'
         'corresponding source, patches and recipes and conservative dependencies are included.\n'
         f'The result is relink/{executable}. Replace the desired archive under relink/inputs with a\n'
         'compatible modified build, then run the same command. Application objects are unstripped.\n'
