@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import re
 import selectors
 import signal
 import sqlite3
@@ -281,7 +282,7 @@ def record(binary, output, font):
              (b"\r", "Choose extraction item", None, 1300),
              (b"j", "Choose extraction item", "Session candidates", 1000),
              (b"\r", "Result [REDACTED]", None, 2000),
-             (b"j" * 26, "Result [REDACTED]", None, 2400),
+             (b"j" * 27, "Result [REDACTED]", None, 2400),
              (b"h", "Choose extraction item", None, 900),
              (b"h", "Tabs:", "Project dashboard", 900),
              (b"?", "Help / key bindings", None, 2200),
@@ -295,7 +296,7 @@ def record(binary, output, font):
                 terminal.step(keys, expected, selected)
                 frames.append(render(terminal.screen, font))
                 text = "\n".join(terminal.screen.display)
-                if keys == b"j" * 26 and not all(value in text for value in
+                if keys == b"j" * 27 and not all(value in text for value in
                         ('"name": "sessionid"', '"value": "[redacted]"')):
                     raise RuntimeError("Expected redacted synthetic candidate was not visible")
                 proofs.append({"keys_hex": keys.hex(), "acknowledgement": expected,
@@ -374,15 +375,20 @@ def record_cli(binary, output, font):
         for arguments in CLI_COMMANDS:
             raw = capture_cli(binary, root, env, arguments)
             text = raw.decode("utf-8")
-            if arguments[0] == "tabs" and ([line.strip()[5:] for line in text.splitlines()
-                                             if line.strip().startswith("URL: ")] != list(URLS)
-                                            or not all(title in text for title in TITLES)):
-                raise RuntimeError("CLI tabs did not match fixture")
-            if arguments[0] == "urls" and text.splitlines() != list(URLS):
+            plain = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", text)
+            if arguments[0] == "tabs":
+                urls = []
+                for line in plain.splitlines():
+                    match = re.match(r"URL:\s+(\S+)", line.strip())
+                    if match:
+                        urls.append(match.group(1))
+                if urls != list(URLS) or not all(title in plain for title in TITLES):
+                    raise RuntimeError("CLI tabs did not match fixture")
+            if arguments[0] == "urls" and plain.splitlines() != list(URLS):
                 raise RuntimeError("CLI urls did not match fixture")
-            if arguments[0] == "session" and not all(value in text for value in (
+            if arguments[0] == "session" and not all(value in plain for value in (
                     "Name: sessionid", "Name: csrftoken", "Value: [redacted]", "Role: session",
-                    "Role: csrf", "Source: moz_cookies", "Evidence: framework-default-name",
+                    "Role: csrf", "Source: moz_cookies", "Record kind: cookie-candidate",
                     "Validation: not-tested")):
                 raise RuntimeError("CLI session candidate evidence missing")
             # Interpret all actual PTY bytes before paginating terminal rows. Only the

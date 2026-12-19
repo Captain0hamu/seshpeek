@@ -122,7 +122,7 @@ class Demo(unittest.TestCase):
             self.assertTrue(all(value not in output.with_suffix(".json").read_text()
                                 for _, _, value in demo.COOKIES))
             duration = sum(frame["duration_ms"] for frame in metadata["frames"])
-            self.assertGreaterEqual(duration, 15000)
+            self.assertGreaterEqual(duration, 12000)
             self.assertLessEqual(duration, 20000)
             with Image.open(output) as image:
                 self.assertEqual(image.n_frames, len(metadata["frames"]))

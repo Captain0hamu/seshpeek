@@ -105,11 +105,24 @@ def sstable(entries, compressed=False):
 
 def mozlz4(raw):
     import ctypes
+    import ctypes.util
     import glob
-    candidates = glob.glob("/nix/store/*-lz4-*/lib/liblz4.so")
-    if not candidates:
-        candidates = glob.glob("/nix/store/*-lz4-*/lib/liblz4.so.*")
-    lib = ctypes.CDLL(candidates[0])
+    names = [ctypes.util.find_library("lz4"), "liblz4.so.1", "liblz4.so"]
+    candidates = [name for name in names if name]
+    candidates += glob.glob("/nix/store/*-lz4-*/lib/liblz4.so")
+    candidates += glob.glob("/nix/store/*-lz4-*/lib/liblz4.so.*")
+    candidates += glob.glob("/usr/lib/*/liblz4.so*") + glob.glob("/usr/lib/liblz4.so*")
+    candidates += glob.glob("/lib/*/liblz4.so*") + glob.glob("/lib/liblz4.so*")
+    candidates += glob.glob("/usr/lib64/liblz4.so*") + glob.glob("/lib64/liblz4.so*")
+    lib = None
+    for candidate in candidates:
+        try:
+            lib = ctypes.CDLL(candidate)
+            break
+        except OSError:
+            continue
+    if lib is None:
+        raise RuntimeError("liblz4 is required for synthetic mozlz4 fixtures")
     lib.LZ4_compressBound.argtypes = [ctypes.c_int]
     lib.LZ4_compressBound.restype = ctypes.c_int
     lib.LZ4_compress_default.argtypes = [ctypes.c_char_p, ctypes.c_char_p,
