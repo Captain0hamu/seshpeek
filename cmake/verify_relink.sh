@@ -2,6 +2,7 @@
 # Synthetic relink verification only; these development tools are not runtime requirements.
 set -eu
 umask 077
+export PYTHONDONTWRITEBYTECODE=1
 root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 executable=$1
 work=$(mktemp -d "${TMPDIR:-/tmp}/portable-relink.XXXXXX")
