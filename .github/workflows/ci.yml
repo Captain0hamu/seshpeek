@@ -20,22 +20,22 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 jobs:
   verify:
-    uses: Captain0hamu/seshpeek/.github/workflows/verify-source.yml@b5d9267df9b65d1280af37eae2df8671fef22a4a
+    uses: Captain0hamu/seshpeek/.github/workflows/verify-source.yml@b07ea14b1c0aa9523b971893e119073f22e7f41a
     with:
       source_repository: ${{ github.repository }}
       source_sha: ${{ github.sha }}
-      verification_sha: b5d9267df9b65d1280af37eae2df8671fef22a4a
+      verification_sha: b07ea14b1c0aa9523b971893e119073f22e7f41a
       prepare_release: ${{ github.event_name == 'workflow_dispatch' && inputs.publish }}
   publish:
     if: github.event_name == 'workflow_dispatch' && inputs.publish && startsWith(github.ref, 'refs/tags/v')
     needs: verify
     permissions:
       contents: write
-    uses: Captain0hamu/seshpeek/.github/workflows/publish-assets.yml@b5d9267df9b65d1280af37eae2df8671fef22a4a
+    uses: Captain0hamu/seshpeek/.github/workflows/publish-assets.yml@b07ea14b1c0aa9523b971893e119073f22e7f41a
     with:
       source_repository: ${{ github.repository }}
       source_sha: ${{ github.sha }}
-      verification_sha: b5d9267df9b65d1280af37eae2df8671fef22a4a
+      verification_sha: b07ea14b1c0aa9523b971893e119073f22e7f41a
       source_tag: ${{ github.ref_name }}
       release_asset_name: ${{ needs.verify.outputs.release_asset_name }}
       latest: ${{ inputs.latest }}
