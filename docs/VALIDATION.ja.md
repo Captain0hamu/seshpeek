@@ -9,6 +9,27 @@
 手元の `main` は fork の `fix/firefox-sessionstore-cookies` を merge した `4aecafb` で、これは `45a0a20` 以降の未 push merge。
 公開文書の index は [README.ja.md](README.ja.md)。以下の各節は実施時点の記録としてそのまま保持する。
 
+## PR #5 / 通常テストの main 移行・docs 公開（2026-12-20）
+
+- main: `f2a292baec32f404c6b5182d792935b437500781`、verification: `b07ea14b1c0aa9523b971893e119073f22e7f41a`。
+- `mydd7/seshpeek` の `fix/firefox-sessionstore-cookies`（PR #5）を取り込み、Firefox offline の
+  sessionstore 保存 Cookie 補完に回帰テスト `tests/test_sessionstore_cookies.py` を追加。
+  `originAttributes` の正規化（Firefox 形式の compact suffix、`.` 等の unreserved 扱い、既定属性省略）と
+  重複判定の未知分離属性保持、DB/snapshot 同一 scope の session bundle 統合を修正。
+- 通常の functional / runtime tests（C harness 9 + runtime Python 14 + sessionstore-cookies）を
+  application repo の `tests/` へ移し、`tests/register_tests.cmake` から登録。
+  verification 側 `cmake/register_tests.cmake` は helper 定義後に application 側を include。
+  `test_release.py` / `materials_context.py` / `verify_relink.sh` / smoke_install / workflow の
+  参照を更新し、application tests の欠落・改変を provenance で拒否。
+- 選択 docs（README.ja / VALIDATION.ja / INSTALL.ja / DARWIN_EXPERIMENTAL.ja / CHROME_OFFLINE.ja）を
+  tracked 化し、README / BUILDING のリンクを整理。`docs/VALIDATION.ja.md` の履歴 IP は
+  `100.x.x.x` にマスク。
+- ローカル実測（main `53221c9` 相当 + verification `b07ea14`）:
+  Release CTest 31/31 PASS（`--parallel 4` で 77.91秒）、ASan/UBSan 20/20 PASS（12.39秒）、
+  `test_verify_source.py` 15/15、`test_audit.py` 11/11、`test_release.py` 40/40、`test_develop.py` 13/13。
+  `verify-source.py --mode check` は exact pair `f2a292b` / `b07ea14` で PASS。
+  新 CI `50519094469` を実行中。
+
 ## テスト環境の軽量化・CI 整理（2026-12-20）
 
 - main: `45a0a204c69bd15696d02b81fd2110c39d15a9ca`、verification: `b5d9267df9b65d1280af37eae2df8671fef22a4a`
