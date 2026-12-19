@@ -220,6 +220,9 @@ class Extended(unittest.TestCase):
         self.assertEqual(report["count"], 1)
         self.assertEqual(report["storage"][0]["area"], "indexeddb")
         self.assertEqual(report["storage"][0]["value"], "indexed-value")
+        report = json.loads(self.command("storage", "https://example.test:443/", "-b", "chrome",
+                                         "--profile", str(profile2), "--format", "json").stdout)
+        self.assertEqual(report["count"], 1)
         # Extension localStorage LevelDB layout
         ext_profile = self.root / "chrome-ext"
         ext_dir = ext_profile / "Local Extension Settings" / "abcdefghijklmnop"

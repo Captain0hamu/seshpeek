@@ -302,12 +302,16 @@ static char *wanted_origin_from_url(const char *url, const char *scheme, const c
             if (colon)
                 port = colon + 1;
         }
-        if (port && port < end && strspn(port, "0123456789") == (size_t)(end - port) &&
-            strcmp(port, "0")) {
-            char *origin = NULL;
-            if (asprintf(&origin, "%s://%s:%.*s", scheme, host, (int)(end - port), port) < 0)
-                origin = NULL;
-            return origin;
+        if (port && port < end && strspn(port, "0123456789") == (size_t)(end - port)) {
+            unsigned long long number = strtoull(port, NULL, 10);
+            bool default_port = !number || (!strcmp(scheme, "http") && number == 80) ||
+                                (!strcmp(scheme, "https") && number == 443);
+            if (!default_port) {
+                char *origin = NULL;
+                if (asprintf(&origin, "%s://%s:%llu", scheme, host, number) < 0)
+                    origin = NULL;
+                return origin;
+            }
         }
     }
     char *origin = NULL;
