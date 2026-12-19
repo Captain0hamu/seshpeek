@@ -28,7 +28,7 @@
   Release CTest 31/31 PASS（`--parallel 4` で 77.91秒）、ASan/UBSan 20/20 PASS（12.39秒）、
   `test_verify_source.py` 15/15、`test_audit.py` 11/11、`test_release.py` 40/40、`test_develop.py` 13/13。
   `verify-source.py --mode check` は exact pair `f2a292b` / `b07ea14` で PASS。
-  新 CI `50519094469` を実行中。
+  CI `50519265297`（main `e4e1b27` / verification `b07ea14`）は全 10 verification jobs success（native 3m13s、portable 6m36s）。
 
 ## テスト環境の軽量化・CI 整理（2026-12-20）
 
