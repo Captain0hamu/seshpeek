@@ -675,7 +675,9 @@ static json_t *load_session(const char *path, bool compressed, char gen[32], bs_
     return root;
 }
 
-json_t *bs_ff_tabs(const char *profile, bs_error *e)
+/* One search order for saved tabs and saved cookies. The last error prefers a
+ * malformed or unreadable snapshot over later missing fallback files. */
+static json_t *load_profile_snapshot(const char *profile, char gen[32], bs_error *last)
 {
     static const char *files[] = {"sessionstore-backups/recovery.jsonlz4",
                                   "sessionstore.jsonlz4",
@@ -684,12 +686,11 @@ json_t *bs_ff_tabs(const char *profile, bs_error *e)
                                   "sessionstore.js",
                                   NULL};
     json_t *root = NULL;
-    char gen[32];
-    bs_error last = {0};
+    *last = (bs_error){0};
     for (size_t i = 0; files[i]; ++i) {
         char *path = join_path(profile, files[i]);
         if (!path) {
-            bs_fail(e, BS_IO, "Out of memory");
+            bs_fail(last, BS_IO, "Out of memory");
             return NULL;
         }
         bs_error attempt = {0};
@@ -697,11 +698,18 @@ json_t *bs_ff_tabs(const char *profile, bs_error *e)
         free(path);
         if (root)
             break;
-        /* Prefer malformed/unreadable snapshots over later missing fallbacks. */
-        if (!last.code || strstr(last.message, "No such file") || attempt.code == BS_PERMISSION ||
+        if (!last->code || strstr(last->message, "No such file") || attempt.code == BS_PERMISSION ||
             attempt.code == BS_BUSY)
-            last = attempt;
+            *last = attempt;
     }
+    return root;
+}
+
+json_t *bs_ff_tabs(const char *profile, bs_error *e)
+{
+    char gen[32];
+    bs_error last = {0};
+    json_t *root = load_profile_snapshot(profile, gen, &last);
     if (!root) {
         if (last.code && !strstr(last.message, "No such file"))
             *e = last;
@@ -1561,6 +1569,373 @@ done:
     return out;
 }
 
+static const char *domain_without_dot(const char *domain)
+{
+    return domain && *domain == '.' ? domain + 1 : domain;
+}
+
+static bool context_identity_equal(const char *a, const char *b)
+{
+    if (!a || !b)
+        return !a && !b;
+    if (numeric_context(a) && numeric_context(b))
+        return strtoull(a, NULL, 10) == strtoull(b, NULL, 10);
+    return !strcmp(a, b);
+}
+
+static bool json_identity_equal(const json_t *a, const json_t *b)
+{
+    if (!a || !b)
+        return !a && !b;
+    return json_equal(a, b) != 0;
+}
+
+/* Cookie identity for combining two persisted sources. origin_attributes is
+ * deliberately not compared: it is the spelling that produced context and
+ * partition, which are compared here instead. */
+static bool cookie_identity_equal(const json_t *a, const json_t *b)
+{
+    if (strcmp(bs_str(a, "name"), bs_str(b, "name")) ||
+        strcasecmp(domain_without_dot(bs_str(a, "domain")),
+                   domain_without_dot(bs_str(b, "domain"))) ||
+        strcmp(bs_str(a, "path"), bs_str(b, "path")))
+        return false;
+    json_t *ah = json_object_get(a, "host_only"), *bh = json_object_get(b, "host_only");
+    int a_state = json_is_true(ah) ? 1 : json_is_false(ah) ? 0 : -1;
+    int b_state = json_is_true(bh) ? 1 : json_is_false(bh) ? 0 : -1;
+    if (a_state != b_state)
+        return false;
+    if (!context_identity_equal(json_string_value(json_object_get(a, "context")),
+                                json_string_value(json_object_get(b, "context"))))
+        return false;
+    return json_identity_equal(json_object_get(a, "partition"), json_object_get(b, "partition"));
+}
+
+static bool cookie_identity_present(json_t *cookies, const json_t *record)
+{
+    size_t i;
+    json_t *existing;
+    json_array_foreach(cookies, i, existing)
+    {
+        if (json_is_object(existing) && cookie_identity_equal(existing, record))
+            return true;
+    }
+    return false;
+}
+
+static int attribute_key_compare(const void *left, const void *right)
+{
+    return strcmp(*(const char *const *)left, *(const char *const *)right);
+}
+
+static char *attribute_value_text(json_t *value)
+{
+    if (json_is_string(value))
+        return strdup(json_string_value(value));
+    if (json_is_integer(value)) {
+        char text[32];
+        snprintf(text, sizeof(text), "%" JSON_INTEGER_FORMAT, json_integer_value(value));
+        return strdup(text);
+    }
+    return json_dumps(value, JSON_COMPACT | JSON_ENCODE_ANY | JSON_SORT_KEYS);
+}
+
+static bool attribute_unreserved(unsigned char c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+}
+
+static size_t attribute_encoded_size(const char *text)
+{
+    size_t size = 0;
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+        if (attribute_unreserved(*p))
+            ++size;
+        else
+            size += 3;
+    }
+    return size;
+}
+
+static char *attribute_encode(char *out, const char *text)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    for (const unsigned char *p = (const unsigned char *)text; *p; ++p) {
+        if (attribute_unreserved(*p))
+            *out++ = (char)*p;
+        else {
+            *out++ = '%';
+            *out++ = hex[*p >> 4];
+            *out++ = hex[*p & 15];
+        }
+    }
+    return out;
+}
+
+/* Sessionstore stores originAttributes as an object. Re-encode it in the
+ * database suffix syntax so the lossless decoder stays the only
+ * interpretation of context and partition scope. */
+static json_t *origin_attributes_text(json_t *attributes)
+{
+    if (json_is_string(attributes))
+        return json_incref(attributes);
+    if (!json_is_object(attributes))
+        return json_null();
+    size_t count = json_object_size(attributes);
+    const char **keys = calloc(count ? count : 1, sizeof(*keys));
+    char **texts = calloc(count ? count : 1, sizeof(*texts));
+    if (!keys || !texts) {
+        free(keys);
+        free(texts);
+        return NULL;
+    }
+    size_t used = 0;
+    const char *key;
+    json_t *value;
+    json_object_foreach(attributes, key, value)
+    {
+        (void)value;
+        keys[used++] = key;
+    }
+    qsort(keys, count, sizeof(*keys), attribute_key_compare);
+    size_t size = count ? (size_t)1 : (size_t)2; /* NUL; '^' is counted with the entries */
+    bool ok = true;
+    for (size_t i = 0; i < count; ++i) {
+        texts[i] = attribute_value_text(json_object_get(attributes, keys[i]));
+        if (!texts[i]) {
+            ok = false;
+            break;
+        }
+        size += attribute_encoded_size(keys[i]) + 1 + attribute_encoded_size(texts[i]) + 1;
+    }
+    json_t *out = NULL;
+    if (ok) {
+        char *text = malloc(size);
+        if (!text)
+            ok = false;
+        else {
+            char *p = text;
+            *p++ = '^';
+            for (size_t i = 0; i < count; ++i) {
+                p = attribute_encode(p, keys[i]);
+                *p++ = '=';
+                p = attribute_encode(p, texts[i]);
+                *p++ = '&';
+            }
+            if (count)
+                --p;
+            *p = 0;
+            out = json_string(text);
+            free(text);
+        }
+    }
+    for (size_t i = 0; i < count; ++i)
+        free(texts[i]);
+    free(texts);
+    free(keys);
+    return out;
+}
+
+static json_t *session_flag(json_t *entry, const char *const keys[])
+{
+    for (size_t i = 0; keys[i]; ++i) {
+        json_t *value = json_object_get(entry, keys[i]);
+        if (json_is_boolean(value))
+            return json_boolean(json_is_true(value));
+    }
+    return json_null();
+}
+
+static json_t *session_same_site(json_t *entry)
+{
+    json_t *value = json_object_get(entry, "sameSite");
+    if (json_is_string(value)) {
+        const char *text = json_string_value(value);
+        if (!strcasecmp(text, "none"))
+            return json_string("none");
+        if (!strcasecmp(text, "lax"))
+            return json_string("lax");
+        if (!strcasecmp(text, "strict"))
+            return json_string("strict");
+        return json_null();
+    }
+    if (!json_is_integer(value))
+        return json_null();
+    switch (json_integer_value(value)) {
+    case 0:
+        return json_string("none");
+    case 1:
+        return json_string("lax");
+    case 2:
+        return json_string("strict");
+    default:
+        return json_null();
+    }
+}
+
+static json_t *session_time(json_t *entry, const char *key)
+{
+    json_t *value = json_object_get(entry, key);
+    return json_is_integer(value) ? json_real((double)json_integer_value(value) / 1000000.0)
+                                  : json_null();
+}
+
+static bool record_field(json_t *record, const char *key, json_t *value)
+{
+    return json_object_set_new(record, key, value) == 0;
+}
+
+/* Normalize one saved sessionstore cookie. SessionCookies stores only session
+ * cookies; name and path may be omitted. A record with invalid required fields
+ * is skipped; NULL with e->code set means an allocation or encoding failure. */
+static json_t *session_cookie_record(json_t *entry, bs_error *e)
+{
+    json_t *name = json_object_get(entry, "name");
+    json_t *value = json_object_get(entry, "value");
+    json_t *host = json_object_get(entry, "host");
+    json_t *path = json_object_get(entry, "path");
+    if (!json_is_string(value) || !json_is_string(host) || (name && !json_is_string(name)) ||
+        (path && !json_is_string(path)))
+        return NULL;
+    json_t *record = json_object();
+    if (!record) {
+        bs_fail(e, BS_IO, "Out of memory");
+        return NULL;
+    }
+    bool session = !json_is_false(json_object_get(entry, "isSession"));
+    json_t *origin = origin_attributes_text(json_object_get(entry, "originAttributes"));
+    bool failed = !origin;
+    if (!failed) {
+        json_t *expires = json_null();
+        if (!session) {
+            json_t *expiry = json_object_get(entry, "expiry");
+            expires = json_is_integer(expiry)  ? json_integer(json_integer_value(expiry))
+                      : json_is_number(expiry) ? json_real(json_number_value(expiry))
+                                               : json_null();
+        }
+        failed = !record_field(record, "name",
+                               json_string(json_is_string(name) ? json_string_value(name) : "")) ||
+                 failed;
+        failed = !record_field(record, "value", json_incref(value)) || failed;
+        failed = !record_field(record, "domain", json_incref(host)) || failed;
+        failed = !record_field(record, "path",
+                               json_string(json_is_string(path) ? json_string_value(path) : "")) ||
+                 failed;
+        failed = !record_field(record, "expires", expires) || failed;
+        failed =
+            !record_field(record, "secure",
+                          session_flag(entry, (const char *const[]){"secure", "isSecure", NULL})) ||
+            failed;
+        failed = !record_field(record, "http_only",
+                               session_flag(entry, (const char *const[]){"httponly", "isHttpOnly",
+                                                                         "httpOnly", NULL})) ||
+                 failed;
+        failed = !record_field(record, "same_site", session_same_site(entry)) || failed;
+        failed = !record_field(record, "session_only", json_boolean(session)) || failed;
+        failed = !record_field(record, "origin_attributes", origin) || failed;
+        failed =
+            !record_field(record, "creation_utc", session_time(entry, "creationTime")) || failed;
+        failed =
+            !record_field(record, "last_accessed", session_time(entry, "lastAccessed")) || failed;
+    }
+    if (!failed) {
+        const char *domain = json_string_value(host);
+        failed = !record_field(record, "host_only", json_boolean(domain[0] != '.')) || failed;
+        failed = !record_field(record, "host_only_basis",
+                               json_string("Firefox leading-dot storage convention")) ||
+                 failed;
+        json_t *context, *partition;
+        origin_metadata(json_string_value(json_object_get(record, "origin_attributes")), &context,
+                        &partition);
+        failed = !record_field(record, "context", context) || failed;
+        failed = !record_field(record, "partition", partition) || failed;
+        failed = !record_field(record, "applicability", json_string("unknown")) || failed;
+    }
+    if (failed) {
+        json_decref(record);
+        bs_fail(e, BS_IO, "Out of memory");
+        return NULL;
+    }
+    return record;
+}
+
+/* Saved restart cookies complement moz_cookies. Database rows win an identity
+ * match, and snapshot-only rows keep their own scope. A missing or unreadable
+ * snapshot never blocks the database result. */
+static bool merge_session_cookies(json_t *cookies, const char *profile, const bs_options *o,
+                                  const char *url, char gen[32], size_t *added, size_t *duplicates,
+                                  size_t *skipped, bs_error *e)
+{
+    *added = *duplicates = *skipped = 0;
+    gen[0] = 0;
+    bs_error snapshot_error = {0};
+    json_t *root = load_profile_snapshot(profile, gen, &snapshot_error);
+    if (!root) {
+        gen[0] = 0; /* a failed parse may have written a candidate generation */
+        return true;
+    }
+    json_t *saved = json_object_get(root, "cookies");
+    if (!json_is_array(saved)) {
+        gen[0] = 0; /* the snapshot was read, but it carries no saved cookies */
+        json_decref(root);
+        return true;
+    }
+    bs_url parts = {0};
+    if (!bs_url_parse(url, &parts, e)) {
+        json_decref(root);
+        return false;
+    }
+    const char *wanted = o->context ? o->context : "0";
+    bool ok = true;
+    if (!numeric_context(wanted)) {
+        bs_fail(e, BS_USAGE, "Firefox offline context must be a numeric container ID");
+        ok = false;
+    }
+    size_t index;
+    json_t *entry;
+    json_array_foreach(saved, index, entry)
+    {
+        if (!ok)
+            break;
+        if (!json_is_object(entry)) {
+            ++*skipped;
+            continue;
+        }
+        bs_error record_error = {0};
+        json_t *record = session_cookie_record(entry, &record_error);
+        if (!record) {
+            if (record_error.code) {
+                *e = record_error;
+                ok = false;
+            } else
+                ++*skipped;
+            continue;
+        }
+        bs_cookie_metadata view = bs_cookie_decode(record);
+        const char *context = view.context;
+        bool selected = !context || strtoull(context, NULL, 10) == strtoull(wanted, NULL, 10);
+        bs_cookie_query query = {&parts, NULL, NULL, o->include_expired};
+        if (!selected || !bs_cookie_applies(&view, &query, (double)time(NULL))) {
+            json_decref(record);
+            continue;
+        }
+        if (cookie_identity_present(cookies, record)) {
+            ++*duplicates;
+            json_decref(record);
+            continue;
+        }
+        if (json_array_append_new(cookies, record)) {
+            bs_fail(e, BS_IO, "Out of memory");
+            ok = false;
+            break;
+        }
+        ++*added;
+    }
+    bs_url_free(&parts);
+    json_decref(root);
+    return ok;
+}
+
 static json_t *recorded_browser_version(const char *profile)
 {
     char *path = join_path(profile, "compatibility.ini");
@@ -1669,6 +2044,13 @@ json_t *bs_ff_cookies(const char *profile, const bs_options *o, const char *url,
         end_signals(&scope);
     if (!out)
         return NULL;
+    char session_generation[32];
+    size_t session_added = 0, session_duplicates = 0, session_skipped = 0;
+    if (!merge_session_cookies(out, profile, o, url, session_generation, &session_added,
+                               &session_duplicates, &session_skipped, e)) {
+        json_decref(out);
+        return NULL;
+    }
     char gen[32], walgen[32] = "";
     generation(&id.db, NULL, 0, gen);
     if (id.has_wal)
@@ -1697,6 +2079,23 @@ json_t *bs_ff_cookies(const char *profile, const bs_options *o, const char *url,
         json_object_set_new(
             *source, "browser_version_basis",
             json_string("Profile compatibility.ini LastVersion; not a running-browser handshake"));
+        if (*session_generation) {
+            json_object_set_new(*source, "sessionstore_generation",
+                                json_string(session_generation));
+            json_object_set_new(*source, "sessionstore_added_count",
+                                json_integer((json_int_t)session_added));
+            json_object_set_new(*source, "sessionstore_duplicate_count",
+                                json_integer((json_int_t)session_duplicates));
+            json_object_set_new(*source, "sessionstore_skipped_count",
+                                json_integer((json_int_t)session_skipped));
+            json_object_set_new(
+                *source, "sessionstore_limitations",
+                json_string("Sessionstore records are saved restart data, not memory-only "
+                            "cookies; they may be stale, and the canonical origin-attribute "
+                            "string preserves scope without authenticating it."));
+            if (session_added)
+                json_object_set_new(*source, "source", json_string("moz_cookies+sessionstore"));
+        }
     }
     e->code = 0;
     e->message[0] = 0;
