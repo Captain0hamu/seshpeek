@@ -1590,9 +1590,10 @@ static bool json_identity_equal(const json_t *a, const json_t *b)
     return json_equal(a, b) != 0;
 }
 
-/* Cookie identity for combining two persisted sources. origin_attributes is
- * deliberately not compared: it is the spelling that produced context and
- * partition, which are compared here instead. */
+/* Cookie identity for combining two persisted sources. Snapshot originAttributes
+ * are canonicalized to the compact database suffix, so the spelling is compared
+ * as well: distinct unknown isolation attributes must not collapse into one
+ * candidate. */
 static bool cookie_identity_equal(const json_t *a, const json_t *b)
 {
     if (strcmp(bs_str(a, "name"), bs_str(b, "name")) ||
@@ -1607,6 +1608,8 @@ static bool cookie_identity_equal(const json_t *a, const json_t *b)
         return false;
     if (!context_identity_equal(json_string_value(json_object_get(a, "context")),
                                 json_string_value(json_object_get(b, "context"))))
+        return false;
+    if (strcmp(bs_str(a, "origin_attributes"), bs_str(b, "origin_attributes")))
         return false;
     return json_identity_equal(json_object_get(a, "partition"), json_object_get(b, "partition"));
 }
@@ -1623,9 +1626,34 @@ static bool cookie_identity_present(json_t *cookies, const json_t *record)
     return false;
 }
 
+static int attribute_key_rank(const char *key)
+{
+    static const char *const order[] = {"userContextId", "privateBrowsingId",
+                                        "firstPartyDomain", "geckoViewSessionContextId",
+                                        "partitionKey"};
+    for (size_t i = 0; i < sizeof order / sizeof *order; ++i)
+        if (!strcmp(key, order[i]))
+            return (int)i;
+    return (int)(sizeof order / sizeof *order);
+}
+
 static int attribute_key_compare(const void *left, const void *right)
 {
-    return strcmp(*(const char *const *)left, *(const char *const *)right);
+    const char *a = *(const char *const *)left, *b = *(const char *const *)right;
+    int ra = attribute_key_rank(a), rb = attribute_key_rank(b);
+    if (ra != rb)
+        return ra < rb ? -1 : 1;
+    return strcmp(a, b);
+}
+
+static bool attribute_is_default(const char *key, json_t *value)
+{
+    if (!strcmp(key, "userContextId") || !strcmp(key, "privateBrowsingId"))
+        return json_is_integer(value) && json_integer_value(value) == 0;
+    if (!strcmp(key, "firstPartyDomain") || !strcmp(key, "geckoViewSessionContextId") ||
+        !strcmp(key, "partitionKey"))
+        return json_is_string(value) && !*json_string_value(value);
+    return false;
 }
 
 static char *attribute_value_text(json_t *value)
@@ -1642,7 +1670,8 @@ static char *attribute_value_text(json_t *value)
 
 static bool attribute_unreserved(unsigned char c)
 {
-    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           c == '-' || c == '.' || c == '_' || c == '~';
 }
 
 static size_t attribute_encoded_size(const char *text)
@@ -1694,13 +1723,13 @@ static json_t *origin_attributes_text(json_t *attributes)
     json_t *value;
     json_object_foreach(attributes, key, value)
     {
-        (void)value;
-        keys[used++] = key;
+        if (!attribute_is_default(key, value))
+            keys[used++] = key;
     }
-    qsort(keys, count, sizeof(*keys), attribute_key_compare);
-    size_t size = count ? (size_t)1 : (size_t)2; /* NUL; '^' is counted with the entries */
+    qsort(keys, used, sizeof(*keys), attribute_key_compare);
+    size_t size = used ? (size_t)1 : (size_t)2; /* NUL; '^' is counted with the entries */
     bool ok = true;
-    for (size_t i = 0; i < count; ++i) {
+    for (size_t i = 0; i < used; ++i) {
         texts[i] = attribute_value_text(json_object_get(attributes, keys[i]));
         if (!texts[i]) {
             ok = false;
@@ -1715,21 +1744,22 @@ static json_t *origin_attributes_text(json_t *attributes)
             ok = false;
         else {
             char *p = text;
-            *p++ = '^';
-            for (size_t i = 0; i < count; ++i) {
+            if (used)
+                *p++ = '^';
+            for (size_t i = 0; i < used; ++i) {
                 p = attribute_encode(p, keys[i]);
                 *p++ = '=';
                 p = attribute_encode(p, texts[i]);
                 *p++ = '&';
             }
-            if (count)
+            if (used)
                 --p;
             *p = 0;
             out = json_string(text);
             free(text);
         }
     }
-    for (size_t i = 0; i < count; ++i)
+    for (size_t i = 0; i < used; ++i)
         free(texts[i]);
     free(texts);
     free(keys);
