@@ -62,8 +62,8 @@ def validate_contract(source, verification, source_sha, verification_sha, manife
     if interface.get("schema_version") != 1 or interface.get("interface_version") != 1:
         raise ValueError("Unsupported verification interface version (expected 1)")
     series = interface.get("source_series")
-    if series != "0.5":
-        raise ValueError("Unsupported verification source series (expected 0.5)")
+    if series != "0.6":
+        raise ValueError("Unsupported verification source series (expected 0.6)")
     if interface.get("source_environment") != "SESHPEEK_SOURCE_DIR":
         raise ValueError("Unsupported source environment contract")
     if interface.get("cmake_directory_variable") != "BSESS_VERIFICATION_DIR":

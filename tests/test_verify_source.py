@@ -35,7 +35,7 @@ class VerifySource(unittest.TestCase):
         (self.source / "src/fixture.c").write_text("/* synthetic */\n")
         (self.source / "include/fixture.h").write_text("/* synthetic */\n")
         (self.source / "CMakeLists.txt").write_text("# synthetic\n")
-        (self.source / "release.json").write_text(json.dumps({"schema_version": 1, "version": "0.5.1"}))
+        (self.source / "release.json").write_text(json.dumps({"schema_version": 1, "version": "0.6.1"}))
         (self.verification / "interface.json").write_text((VERIFICATION_ROOT / "interface.json").read_text())
         for root in (self.source, self.verification):
             self.git(root, "add", ".")
@@ -60,25 +60,25 @@ class VerifySource(unittest.TestCase):
         self.assertEqual(evidence["source"]["commit"], self.source_sha)
         self.assertEqual(evidence["verification"]["commit"], self.verification_sha)
         self.assertEqual(evidence["commands"], [])
-        self.assertEqual(evidence["contract"]["release"]["version"], "0.5.1")
-        self.assertEqual(evidence["contract"]["interface"]["source_series"], "0.5")
+        self.assertEqual(evidence["contract"]["release"]["version"], "0.6.1")
+        self.assertEqual(evidence["contract"]["interface"]["source_series"], "0.6")
 
     def test_source_release_outside_series_rejected(self):
-        for version in ("0.4.1", "0.6.0", "0.5.1rc1", "0.5"):
+        for version in ("0.4.1", "0.5.1", "0.6.1rc1", "0.6"):
             with self.subTest(version=version):
                 (self.source / "release.json").write_text(json.dumps(
                     {"schema_version": 1, "version": version}))
-                with self.assertRaisesRegex(ValueError, "version series 0.5"):
+                with self.assertRaisesRegex(ValueError, "version series 0.6"):
                     runner.validate_contract(self.source, self.verification,
                                              self.source_sha, self.verification_sha)
 
     def test_verification_interface_outside_series_rejected(self):
         path = self.verification / "interface.json"
         interface = json.loads(path.read_text())
-        for series in ("0.4", "0.6", ["0.4", "0.5"], None):
+        for series in ("0.4", "0.5", ["0.4", "0.5"], None):
             with self.subTest(series=series):
                 path.write_text(json.dumps(dict(interface, source_series=series)))
-                with self.assertRaisesRegex(ValueError, "source series .*expected 0.5"):
+                with self.assertRaisesRegex(ValueError, "source series .*expected 0.6"):
                     runner.validate_contract(self.source, self.verification,
                                              self.source_sha, self.verification_sha)
 
@@ -126,8 +126,8 @@ class VerifySource(unittest.TestCase):
     def test_manifest_matching_pin_accepted(self):
         manifest = self.root / "pin.json"
         manifest.write_text(json.dumps({"schema_version": 1, "interface_version": 1,
-                                        "source_series": "0.5",
-                                        "verification": {"source_series": "0.5"},
+                                        "source_series": "0.6",
+                                        "verification": {"source_series": "0.6"},
                                         "verification_sha": self.verification_sha}))
         self.args.manifest = str(manifest)
         self.run_fixture()
