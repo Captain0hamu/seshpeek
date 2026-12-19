@@ -22,8 +22,16 @@
   - テスト環境の軽量化と CI 整理（installer shard、ASan/portability の選択、workflow pin 検査など）。
   - `src/offline.c` の sessionstore 部分を `src/offline_sessionstore.c` / `src/offline_internal.h` に分割
     （`eb3045e`）。分割後に Release 31/31、ASan/UBSan 20/20 を再実行して pass。
-- ローカル検証は既存の main / verification pair の実測を下記に保持し、0.6.1 固定 pair の release CI・
-  配布 gate の結果は公開後に追記する（現時点では未実施）。
+- 0.6.1 固定 pair: main `b768315664f8bfe03da9a97ebe981497ac3abefb`、verification
+  `e66d9f72911105d740f9682b271738495f598276`。CI `50526793390` は全 10 verification jobs success
+  （native 3m0s、portable 4m36s、Darwin 42s / 1m6s、portability 52s〜1m50s）。
+  local static portable build → export-portable（materials 4307 files、SHA256SUMS 4305 entries）→
+  provenance / pristine+modified relink PASS → build-release で 10 assets を作成。
+  annotated tag `v0.6.1` を作成して GitHub Release を公開、latest / draft=false / prerelease=false を確認。
+  公開 asset 10件の `SHA256SUMS` 9 entries を全件検証し、`PROVENANCE.txt` の source/verification SHA 一致、
+  公開 binary `--version` 0.6.1、local installer `--artifact-dir` install で seshpeek / bsess / seshui の
+  `--version` 0.6.1 を確認。native installer smoke（test-only 0.6.0 upgrade / rollback / uninstall / reinstall）
+  も PASS。
 
 ## PR #5 / 通常テストの main 移行・docs 公開（2026-12-20）
 
