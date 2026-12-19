@@ -73,6 +73,23 @@ nix develop "$VERIFICATION_DIR#browsers" --no-write-lock-file -c \
   python3 "$VERIFICATION_DIR/tests/smoke_chrome_relaunch.py" /absolute/path/to/seshpeek
 ```
 
+### smoke / manual tool matrix
+
+| tool | role | how to run |
+|---|---|---|
+| `tests/smoke_live.py` | real Firefox/Chrome live smoke | manual (or inside `tools/test-distros.sh` / `tools/test-debian.sh`); `--browser firefox\|chrome` in `#browsers` |
+| `tests/smoke_chrome_offline.py` | real Chrome + gnome-keyring offline smoke | manual (also called by `tools/test-debian.sh`); binary path in `#browsers` |
+| `tests/smoke_passwords.py` | real gnome-keyring + NSS password smoke | manual; binary path in `#browsers` |
+| `tests/smoke_chrome_relaunch.py` | real Google Chrome relaunch smoke | manual; binary path in `#browsers` |
+| `tests/smoke_install.py` | temporary-prefix installer lifecycle | manual; assets dir + `--upgrade-binary` + `--upgrade-version` |
+| `tests/benchmark.py` | synthetic fresh-process benchmark | manual; binary path, optional `--rows` / `--rounds` / `--python-reference` |
+| `tools/probe-darwin-chrome.sh` | read-only macOS SDK/Chrome probe | manual on native macOS; new evidence directory (non-Darwin exits 4) |
+| `tools/test-debian.sh` | disposable Debian Firefox/Chrome/keyring gate | manual; Docker + pinned downloads, `SESHPEEK_SOURCE_DIR` or `--source` |
+
+CI runs CTest (including host-tool guards: `verify-source-guards` / `darwin-probe-guards`
+and release/installer/audit/develop guards) plus `tools/test-distros.sh` portability.
+The table above is opt-in/manual unless invoked by those scripts.
+
 ## portable / export
 
 ```sh

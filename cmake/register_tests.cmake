@@ -42,6 +42,10 @@ endif()
 
 bs_verification_python(completion-build test_completion_build.py)
 bs_verification_python(capture-link test_capture_link.py)
+bs_verification_python(verify-source-guards test_verify_source.py)
+bs_verification_python(darwin-probe-guards test_darwin_probe.py)
+set_tests_properties(completion-build capture-link verify-source-guards
+  darwin-probe-guards PROPERTIES LABELS "host-tool")
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   add_subdirectory("${_bs_verification}/cmake/darwin-keychain-fixture"
     "${CMAKE_BINARY_DIR}/darwin-keychain-fixture")
@@ -57,7 +61,7 @@ else()
   bs_verification_python(developer-entrypoint test_develop.py)
   bs_verification_python(demo-fixtures test_demo.py)
   bs_verification_python(real-check-guards test_real_firefox_check.py)
-  set_tests_properties(release source-audit completion-build capture-link
+  set_tests_properties(release source-audit
     developer-entrypoint demo-fixtures real-check-guards
     PROPERTIES LABELS "host-tool")
 endif()
