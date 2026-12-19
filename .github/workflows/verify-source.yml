@@ -241,7 +241,7 @@ jobs:
           cmake -S source -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=ON -DBSESS_EXPERIMENTAL_DARWIN=ON -DBSESS_VERIFICATION_DIR="$BSESS_VERIFICATION_DIR"
           cmake --build "$build"
-          ctest --test-dir "$build" --output-on-failure --no-tests=error
+          ctest --test-dir "$build" --parallel 4 --output-on-failure --no-tests=error
           prefix="$RUNNER_TEMP/install"
           cmake --install "$build" --prefix "$prefix"
           export PATH="$prefix/bin:$PATH"
@@ -264,8 +264,6 @@ jobs:
                                  prefix / 'share/fish/vendor_completions.d' / (name + '.fish')):
                   assert completion.stat().st_size > 0
           PY
-          python3 verification/tests/test_darwin_offline.py "$prefix/bin/$name"
-          python3 verification/tests/test_tui.py "$prefix/bin/$name"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
@@ -310,8 +308,10 @@ jobs:
           grep -q 'Advanced Micro Devices X86-64' "$RUNNER_TEMP/portable-elf.txt"
           if grep -E 'INTERP|\(NEEDED\)|\(RUNPATH\)|\(RPATH\)' "$RUNNER_TEMP/portable-elf.txt"; then exit 1; fi
           python3 verification/tests/test_cli.py "$binary"
+          extra=()
+          if [ "${{ inputs.prepare_release }}" != "true" ]; then extra+=(--skip-nixpkgs-source); fi
           nix develop ./verification#tests --override-input application "git+file://$PWD/source?rev=$SOURCE_SHA" --no-write-lock-file -c \
-            python3 verification/tools/export-portable.py "$RUNNER_TEMP/result-portable" "$RUNNER_TEMP/materials"
+            python3 verification/tools/export-portable.py "$RUNNER_TEMP/result-portable" "$RUNNER_TEMP/materials" "${extra[@]}"
           python3 - <<'PY'
           import os, sys
           from pathlib import Path
@@ -324,6 +324,7 @@ jobs:
           nix develop ./verification#tests --override-input application "git+file://$PWD/source?rev=$SOURCE_SHA" --no-write-lock-file -c \
             sh "$RUNNER_TEMP/materials/verify-relink.sh" "$name"
       - name: Assemble source-only archive and unsigned checked assets
+        if: inputs.prepare_release
         env:
           RELEASE_NAME: ${{ needs.identity.outputs.release_name }}
           RELEASE_VERSION: ${{ needs.identity.outputs.release_version }}

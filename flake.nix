@@ -19,7 +19,7 @@
           libraries = (with pkgs; [ sqlite lz4 jansson openssl glib libsysprof-capture ]) ++ [ curlWs ];
           python = pkgs.python3.withPackages (p: [ p.pygobject3 p.cryptography p.pillow p.pyte ]);
           tests = native ++ libraries ++ [ python ] ++ (with pkgs; [
-            bashInteractive dbus gobject-introspection gnome-keyring zsh fish clang-tools
+            bashInteractive dbus gobject-introspection zsh fish
           ]);
           # Nix drops self.rev when --override-input changes the root lock.
           # Recover identity only if the full source NAR matches the pinned Git tree.
@@ -85,7 +85,7 @@
               DEMO_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono.ttf";
             };
             browsers = pkgs.mkShell ({
-              packages = tests ++ [ pkgs.firefox pkgs.geckodriver pkgs.nss pkgs.nss.tools pkgs.libsecret ] ++
+              packages = tests ++ [ pkgs.firefox pkgs.geckodriver pkgs.gnome-keyring pkgs.nss pkgs.nss.tools pkgs.libsecret ] ++
                 pkgs.lib.optionals (system == "x86_64-linux") [ pkgs.google-chrome ];
               BSESS_TEST_PYTHON = "${python}/bin/python3";
               DEMO_FONT = "${pkgs.dejavu_fonts}/share/fonts/truetype/DejaVuSansMono.ttf";

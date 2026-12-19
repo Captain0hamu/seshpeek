@@ -118,32 +118,34 @@ class VerifySource(unittest.TestCase):
 
     def test_manifest_mismatched_pin_rejected(self):
         manifest = self.root / "pin.json"
-        manifest.write_text(json.dumps({"schema_version": 1, "verification_sha": "0" * 40}))
+        manifest.write_text(json.dumps({"schema_version": 1, "protocol": 1,
+                                        "verification_commit": "0" * 40}))
         self.args.manifest = str(manifest)
         with self.assertRaisesRegex(ValueError, "manifest commit"):
             self.run_fixture()
 
     def test_manifest_matching_pin_accepted(self):
         manifest = self.root / "pin.json"
-        manifest.write_text(json.dumps({"schema_version": 1, "interface_version": 1,
-                                        "source_series": "0.6",
-                                        "verification": {"source_series": "0.6"},
-                                        "verification_sha": self.verification_sha}))
+        manifest.write_text(json.dumps({"schema_version": 1, "protocol": 1,
+                                        "verification_commit": self.verification_sha}))
         self.args.manifest = str(manifest)
         self.run_fixture()
 
-    def test_manifest_mismatched_series_rejected_at_both_levels(self):
+    def test_manifest_malformed_fields_rejected(self):
         manifest = self.root / "pin.json"
-        for location in ("flat", "nested"):
-            with self.subTest(location=location):
-                pin = {"schema_version": 1, "verification_sha": self.verification_sha}
-                if location == "flat":
-                    pin["source_series"] = "0.4"
-                else:
-                    pin["verification"] = {"source_series": "0.4"}
+        cases = (
+            {"schema_version": 2, "protocol": 1, "verification_commit": self.verification_sha},
+            {"schema_version": 1, "protocol": 2, "verification_commit": self.verification_sha},
+            {"schema_version": 1, "protocol": 1, "verification_commit": self.verification_sha.upper()},
+            {"schema_version": 1, "protocol": 1, "verification_commit": self.verification_sha,
+             "extra": True},
+            {"schema_version": 1, "protocol": 1},
+        )
+        for pin in cases:
+            with self.subTest(pin=pin):
                 manifest.write_text(json.dumps(pin))
                 self.args.manifest = str(manifest)
-                with self.assertRaisesRegex(ValueError, "manifest source series mismatch"):
+                with self.assertRaises(ValueError):
                     self.run_fixture()
                 self.assertFalse((self.root / "build").exists())
 
@@ -189,7 +191,9 @@ class VerifySource(unittest.TestCase):
         self.assertIn("-DBUILD_TESTING=ON", commands[1][0])
         self.assertIn("-DBSESS_VERIFICATION_DIR=" + str(self.verification), commands[1][0])
         self.assertEqual(commands[3][0][0], "ctest")
-        self.assertNotIn("-R", commands[3][0])
+        self.assertIn("--parallel", commands[3][0])
+        self.assertIn("-LE", commands[3][0])
+        self.assertIn("host-tool", commands[3][0])
         env = commands[3][1]["env"]
         self.assertEqual(env["SESHPEEK_SOURCE_DIR"], str(self.source))
         self.assertEqual(env["PYTHONPATH"], str(self.verification) + os.pathsep + "/synthetic/gi-packages")

@@ -125,6 +125,8 @@ def main():
     parser.add_argument('output', type=Path)
     parser.add_argument('--archive', action='store_true', help='also create deterministic .tar.gz')
     parser.add_argument('--linker', type=Path, help='prebuilt .#portable-linker out (otherwise build pinned target)')
+    parser.add_argument('--skip-nixpkgs-source', action='store_true',
+                        help='skip the large pinned nixpkgs source archive for non-release verification')
     args = parser.parse_args()
     package = args.package.resolve()
     output = args.output.absolute()
@@ -287,9 +289,10 @@ def main():
         raise RuntimeError('Application source must contain the approved LICENSE; rebuild first')
     copy(source / 'LICENSE', output / 'LICENSE')
     # All pinned recipes, hooks and patch definitions, not just library names.
-    nixpkgs = Path(run('nix', 'eval', '--impure', '--raw', '--expr',
-        f'(builtins.getFlake "path:{source}").inputs.nixpkgs.outPath'))
-    deterministic_tar(nixpkgs, output / 'source/nixpkgs.tar.gz')
+    if not args.skip_nixpkgs_source:
+        nixpkgs = Path(run('nix', 'eval', '--impure', '--raw', '--expr',
+            f'(builtins.getFlake "path:{source}").inputs.nixpkgs.outPath'))
+        deterministic_tar(nixpkgs, output / 'source/nixpkgs.tar.gz')
     write_json(output / 'build/application-derivation.json', app)
     copy(verification_source / 'tools/export-portable.py', output / 'build/export-portable.py')
     copy(verification_source / 'tools/materials_context.py', output / 'build/materials_context.py')

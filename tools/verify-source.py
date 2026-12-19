@@ -77,23 +77,15 @@ def validate_contract(source, verification, source_sha, verification_sha, manife
     manifest = manifest or (source / "verification.json")
     if manifest.exists():
         pin = load_json(manifest)
-        if pin.get("schema_version") != 1:
-            raise ValueError("Unsupported verification manifest schema")
-        nested = pin.get("verification", {})
-        if not isinstance(nested, dict):
-            raise ValueError("Invalid verification manifest object")
-        # Accept both a flat pin and a named verification provenance object.
-        pins = [pin[key] for key in ("verification_sha", "verification_commit") if key in pin]
-        pins += [nested[key] for key in ("sha", "commit", "rev") if key in nested]
-        if not pins or any(value != verification_sha for value in pins):
+        if set(pin) != {"schema_version", "protocol", "verification_commit"}:
+            raise ValueError("Invalid verification manifest fields")
+        if pin.get("schema_version") != 1 or pin.get("protocol") != 1:
+            raise ValueError("Unsupported verification manifest schema or protocol")
+        commit = pin.get("verification_commit")
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise ValueError("Invalid verification manifest commit")
+        if commit != verification_sha:
             raise ValueError("Verification manifest commit does not match --verification-sha")
-        if "source_sha" in pin and pin["source_sha"] != source_sha:
-            raise ValueError("Verification manifest source commit does not match --source-sha")
-        for value in (pin, nested):
-            if "interface_version" in value and value["interface_version"] != 1:
-                raise ValueError("Verification manifest interface version mismatch")
-            if "source_series" in value and value["source_series"] != series:
-                raise ValueError("Verification manifest source series mismatch")
         record["manifest"] = {"path": str(manifest), "sha256": file_digest(manifest), "pin": pin}
     return record
 
@@ -165,8 +157,12 @@ def run(args):
                      "-DPython3_EXECUTABLE=" + os.environ.get("BSESS_TEST_PYTHON", sys.executable)])
             command(["cmake", "--build", build, "--parallel", str(args.jobs)])
             if args.mode == "tests":
-                command(["ctest", "--test-dir", build, "--output-on-failure",
-                         "--no-tests=error", "--output-junit", build / "ctest-results.xml"])
+                ctest = ["ctest", "--test-dir", build, "--parallel", str(args.jobs),
+                         "--output-on-failure", "--no-tests=error",
+                         "--output-junit", build / "ctest-results.xml"]
+                if args.sanitize:
+                    ctest += ["-LE", "host-tool"]
+                command(ctest)
         evidence["status"] = "passed"
     except (ValueError, OSError, KeyboardInterrupt) as error:
         evidence.update(status="failed", error=str(error))

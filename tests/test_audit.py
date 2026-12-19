@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Synthetic repositories only; no browser/profile/network access."""
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -164,6 +165,22 @@ class AuditTests(unittest.TestCase):
                 else:
                     self.assertRegex(action, r"^[A-Za-z0-9_-]+/[A-Za-z0-9_-]+@[0-9a-f]{40}$")
             self.assertNotIn("/tmp/opencode", text)
+
+    def test_source_manifest_matches_workflow_pins(self):
+        source = Path(os.environ["SESHPEEK_SOURCE_DIR"]).resolve()
+        pin = json.loads((source / "verification.json").read_text())
+        self.assertEqual(set(pin), {"schema_version", "protocol", "verification_commit"})
+        self.assertEqual(pin["schema_version"], 1)
+        self.assertEqual(pin["protocol"], 1)
+        commit = pin["verification_commit"]
+        self.assertRegex(commit, r"^[0-9a-f]{40}$")
+        text = (source / ".github/workflows/ci.yml").read_text()
+        refs = re.findall(
+            r"Captain0hamu/seshpeek/\.github/workflows/[A-Za-z0-9_.-]+@([0-9a-f]{40})", text)
+        values = re.findall(r"^\s*verification_sha:\s*([0-9a-f]{40})\s*$", text, re.M)
+        self.assertTrue(refs)
+        self.assertTrue(values)
+        self.assertEqual(set(refs + values), {commit})
 
 
 if __name__ == "__main__":

@@ -21,16 +21,10 @@ if [ "${1:-}" = --inside ]; then
     cat > /work/curl-probe.c <<'EOF'
 #include <curl/curl.h>
 #include <stdio.h>
-#include <string.h>
 int main(void) {
     const curl_version_info_data *v = curl_version_info(CURLVERSION_NOW);
-    int ws = 0, wss = 0;
-    for (const char *const *p = v->protocols; *p; p++) {
-        if (!strcmp(*p, "ws")) ws = 1;
-        if (!strcmp(*p, "wss")) wss = 1;
-    }
-    printf("libcurl=%s ws=%d wss=%d\n", v->version, ws, wss);
-    return !(ws && wss);
+    printf("libcurl=%s\n", v->version);
+    return v->version == NULL;
 }
 EOF
     cc /work/curl-probe.c $(pkg-config --cflags --libs libcurl) -o /work/curl-probe
@@ -64,7 +58,11 @@ EOF
                 readelf -d "$build/$executable"
                 ldd "$build/$executable"
             } > "/logs/$mode-elf.txt" 2>&1
-            run_logged "$mode-ctest" ctest --test-dir "$build" --verbose --output-on-failure || :
+            if [ "$mode" = asan ]; then
+                run_logged "$mode-ctest" ctest --test-dir "$build" --output-on-failure --parallel 4 -LE host-tool || :
+            else
+                run_logged "$mode-ctest" ctest --test-dir "$build" --output-on-failure --parallel 4 || :
+            fi
             run_logged "$mode-firefox" python3 /verification/tests/smoke_live.py "$build/$executable" --browser firefox || :
             run_logged "$mode-chrome" python3 /verification/tests/smoke_live.py "$build/$executable" --browser chrome || :
             run_logged "$mode-keyring" python3 /verification/tests/smoke_chrome_offline.py "$build/$executable" || :

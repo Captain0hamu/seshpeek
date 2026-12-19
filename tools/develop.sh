@@ -73,7 +73,7 @@ if [ -n "$selector" ]; then
 else
     set --
 fi
-if ctest --test-dir "$build" --output-on-failure --no-tests=error "$@"; then
+if ctest --test-dir "$build" --parallel "${BSESS_TEST_JOBS:-4}" --output-on-failure --no-tests=error "$@"; then
     echo 'develop: local checks passed; no clean-input or release provenance claim.' >&2
 else
     status=$?
