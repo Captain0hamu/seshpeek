@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Synthetic release-build contracts, not real artifact compatibility evidence."""
+import contextlib
 import hashlib
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 
 
@@ -50,7 +54,6 @@ class ReleaseTests(unittest.TestCase):
         self.save_config()
         self.tool = ROOT / 'tools/build-release.py'
         self.installer = self.base / 'install.sh'
-        self.run_tool('--generate')
         self.binary = self.base / 'seshpeek'
         self.binary.write_text('#!/bin/sh\necho "seshpeek 0.3.0"\n')
         self.binary.chmod(0o755)
@@ -114,6 +117,7 @@ class ReleaseTests(unittest.TestCase):
                              '--output', output or self.output, ok=ok)
 
     def test_generation_check_and_config_authority(self):
+        self.run_tool('--generate')
         self.run_tool('--check')
         self.config['version'] = '0.3.1'
         self.save_config()
@@ -356,7 +360,37 @@ class ReleaseTests(unittest.TestCase):
 
     def test_binary_version_check_is_timeout_bounded(self):
         self.change_fixture_binary('#!/bin/sh\nexec sleep 20\n')
-        self.assertIn('--version timed out', self.build(ok=False).stderr)
+        # Run the tool in-process with only the version probe timing out, so
+        # the bounded timeout is verified without waiting five real seconds.
+        spec = importlib.util.spec_from_file_location('build_release_under_test', self.tool)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        calls = []
+
+        def timeout_run(command, **kwargs):
+            calls.append((command, kwargs))
+            raise subprocess.TimeoutExpired(command, kwargs.get('timeout'))
+
+        module.subprocess = types.SimpleNamespace(run=timeout_run,
+                                                 TimeoutExpired=subprocess.TimeoutExpired)
+        argv = [str(self.tool), '--source-dir', str(self.project),
+                '--output-file', str(self.installer), '--legacy-materials',
+                '--binary', str(self.binary), '--materials', str(self.materials),
+                '--output', str(self.output)]
+        previous = sys.argv
+        sys.argv = argv
+        stderr = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as caught:
+                module.main()
+        finally:
+            sys.argv = previous
+        self.assertEqual(caught.exception.code, 1)
+        self.assertIn('--version timed out', stderr.getvalue())
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][0], [str(self.binary.resolve()), '--version'])
+        self.assertEqual(calls[0][1], {'capture_output': True, 'text': True,
+                                       'timeout': 5, 'check': False})
         self.assertFalse(self.output.exists())
 
     def test_binary_check_only_passes_version_argument(self):

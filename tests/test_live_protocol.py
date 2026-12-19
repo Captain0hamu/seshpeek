@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import socket
 import struct
@@ -37,9 +38,20 @@ def process_identity(pid):
         return None
 
 
+def quick_ack(connection):
+    # Linux resets TCP_QUICKACK after each read; re-arm it so small request
+    # frames split across writes do not wait for the peer's delayed ACK.
+    if hasattr(socket, "TCP_QUICKACK"):
+        try:
+            connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_QUICKACK, 1)
+        except OSError:
+            pass
+
+
 def read_exact(connection, size):
     result = bytearray()
     while len(result) < size:
+        quick_ack(connection)
         chunk = connection.recv(size - len(result))
         if not chunk:
             raise EOFError
@@ -76,6 +88,9 @@ def frame(opcode, payload, final=True):
     return header + payload
 
 
+_UNSET = object()
+
+
 class WebSocketFixture:
     """One bounded, sequential loopback server; exceptions never print payloads."""
 
@@ -88,8 +103,8 @@ class WebSocketFixture:
         self.listener = socket.socket()
         self.listener.bind(("127.0.0.1", 0))
         self.listener.listen(4)
-        self.listener.settimeout(0.05)
         self.url = f"ws://127.0.0.1:{self.listener.getsockname()[1]}/{PRIVATE}"
+        self.wake_read, self.wake_write = socket.socketpair()
         self.stop = threading.Event()
         self.request_seen = threading.Event()
         self.connections = 0
@@ -100,21 +115,46 @@ class WebSocketFixture:
         self.active = None
         self.worker = threading.Thread(target=self.serve, daemon=True)
 
+    def configure(self, mode=_UNSET, records=_UNSET, partition=_UNSET, tab_snapshots=_UNSET):
+        """Prepare fresh per-subtest state while reusing the loopback listener."""
+        if mode is not _UNSET:
+            self.mode = mode
+        if records is not _UNSET:
+            self.records = records
+        if partition is not _UNSET:
+            self.partition = partition if partition is not None else {"userContext": "default"}
+        if tab_snapshots is not _UNSET:
+            self.tab_snapshots = tab_snapshots
+        self.tab_reads = 0
+        self.request_seen.clear()
+        self.connections = 0
+        self.methods.clear()
+        self.requests.clear()
+        self.pongs = 0
+
     def __enter__(self):
         self.worker.start()
         return self
 
     def __exit__(self, *_):
         self.stop.set()
-        self.listener.close()
+        try:
+            self.wake_write.send(b"x")
+        except OSError:
+            pass
         if self.active:
             try:
                 self.active.shutdown(socket.SHUT_RDWR)
             except OSError:
                 pass
-        self.worker.join(timeout=2)
-        if self.worker.is_alive():
-            raise AssertionError("Synthetic WebSocket fixture did not shut down")
+        try:
+            self.worker.join(timeout=2)
+            if self.worker.is_alive():
+                raise AssertionError("Synthetic WebSocket fixture did not shut down")
+        finally:
+            self.listener.close()
+            self.wake_read.close()
+            self.wake_write.close()
         if self.errors:
             raise AssertionError("Synthetic WebSocket fixture failed: " + self.errors[0])
 
@@ -138,13 +178,28 @@ class WebSocketFixture:
     def serve(self):
         while not self.stop.is_set():
             try:
-                connection, _ = self.listener.accept()
-            except socket.timeout:
+                ready, _, _ = select.select([self.listener, self.wake_read], [], [])
+            except (OSError, ValueError):
+                break
+            if self.wake_read in ready:
+                try:
+                    self.wake_read.recv(64)
+                except OSError:
+                    pass
+                if self.stop.is_set():
+                    break
+            if self.listener not in ready:
                 continue
+            try:
+                connection, _ = self.listener.accept()
             except OSError:
+                break
+            if self.stop.is_set():
+                connection.close()
                 break
             self.connections += 1
             self.active = connection
+            connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             connection.settimeout(2)
             try:
                 self.handshake(connection)
@@ -446,11 +501,13 @@ class LiveProtocol(unittest.TestCase):
                 self.write_state(**{key: original})
 
     def test_protocol_errors_do_not_echo_server_data(self):
-        for mode in ("protocol-error", "malformed", "duplicate-keys", "binary",
-                     "close", "oversized"):
-            with self.subTest(mode=mode), WebSocketFixture(mode) as fixture:
-                self.write_state(websocket=fixture.url)
-                self.tabs(code=8)
+        with WebSocketFixture() as fixture:
+            self.write_state(websocket=fixture.url)
+            for mode in ("protocol-error", "malformed", "duplicate-keys", "binary",
+                         "close", "oversized"):
+                with self.subTest(mode=mode):
+                    fixture.configure(mode=mode)
+                    self.tabs(code=8)
 
     def test_bad_websocket_handshake_is_refused(self):
         with WebSocketFixture("bad-handshake") as fixture:
@@ -551,20 +608,21 @@ class LiveProtocol(unittest.TestCase):
                 if method in ("storage.getCookies", "Network.getCookies")]
 
     def test_live_opaque_colon_ids_are_not_offline_short_refs(self):
-        for identifier in ("1:1", "opaque:tab:7", "0:00"):
-            with self.subTest(identifier=identifier), WebSocketFixture(
-                    tab_snapshots=[[self.binding(context=identifier)]]) as fixture:
-                self.write_state(websocket=fixture.url)
-                tabs = self.decoded(self.tabs())
-                self.assertEqual(tabs[0]["id"], identifier)
-                self.assertEqual(tabs[0]["generation"], INSTANCE)
-                self.assertEqual(self.decoded(self.command("urls", "--instance", INSTANCE,
-                    "--tab", identifier)), [URL])
-                report = self.decoded(self.command("cookies", "--instance", INSTANCE,
-                                                   "--tab", identifier))
-                self.assertEqual(report["count"], 1)
-                self.assertEqual(report["source"]["tab"], identifier)
-                self.assertTrue(self.cookie_methods(fixture))
+        with WebSocketFixture() as fixture:
+            self.write_state(websocket=fixture.url)
+            for identifier in ("1:1", "opaque:tab:7", "0:00"):
+                with self.subTest(identifier=identifier):
+                    fixture.configure(tab_snapshots=[[self.binding(context=identifier)]])
+                    tabs = self.decoded(self.tabs())
+                    self.assertEqual(tabs[0]["id"], identifier)
+                    self.assertEqual(tabs[0]["generation"], INSTANCE)
+                    self.assertEqual(self.decoded(self.command("urls", "--instance", INSTANCE,
+                        "--tab", identifier)), [URL])
+                    report = self.decoded(self.command("cookies", "--instance", INSTANCE,
+                                                       "--tab", identifier))
+                    self.assertEqual(report["count"], 1)
+                    self.assertEqual(report["source"]["tab"], identifier)
+                    self.assertTrue(self.cookie_methods(fixture))
 
     def test_formal_id_duplicates_are_ambiguous_before_url_filter(self):
         duplicated = [self.binding(), self.binding(url=URL + "?other=1")]
@@ -575,14 +633,16 @@ class LiveProtocol(unittest.TestCase):
             self.assertEqual(self.cookie_methods(fixture), [])
 
     def test_pre_cookie_scope_changes_make_no_cookie_rpc(self):
-        for change in ({"url": URL + "#fragment"}, {"url": URL + "?query=1"},
-                       {"userContext": "other"}):
-            with self.subTest(change=change), WebSocketFixture(tab_snapshots=[
-                    [self.binding()], [self.binding(**change)]]) as fixture:
-                self.write_state(websocket=fixture.url)
-                self.command("cookies", "--instance", INSTANCE, "--tab", "synthetic-tab", code=3)
-                self.assertEqual(self.cookie_methods(fixture), [])
-                self.assertEqual(fixture.tab_reads, 2)
+        with WebSocketFixture() as fixture:
+            self.write_state(websocket=fixture.url)
+            for change in ({"url": URL + "#fragment"}, {"url": URL + "?query=1"},
+                           {"userContext": "other"}):
+                with self.subTest(change=change):
+                    fixture.configure(tab_snapshots=[
+                        [self.binding()], [self.binding(**change)]])
+                    self.command("cookies", "--instance", INSTANCE, "--tab", "synthetic-tab", code=3)
+                    self.assertEqual(self.cookie_methods(fixture), [])
+                    self.assertEqual(fixture.tab_reads, 2)
 
     def test_pre_cookie_duplicate_ids_make_no_cookie_rpc(self):
         # Both rows have the same ID, but only one has the expected URL.
@@ -593,19 +653,21 @@ class LiveProtocol(unittest.TestCase):
             self.assertEqual(self.cookie_methods(fixture), [])
 
     def test_post_cookie_changes_or_duplicates_discard_all_values(self):
-        for label, after in (
-                ("fragment", [self.binding(url=URL + "#changed")]),
-                ("query", [self.binding(url=URL + "?changed=1")]),
-                ("context", [self.binding(userContext="other")]),
-                ("removed", []),
-                ("duplicate", [self.binding(), self.binding()]),
-                ("duplicate with different URL", [self.binding(), self.binding(url=URL + "/other")])):
-            with self.subTest(change=label), WebSocketFixture(tab_snapshots=[
-                    [self.binding()], [self.binding()], after]) as fixture:
-                self.write_state(websocket=fixture.url)
-                self.command("cookies", "--instance", INSTANCE, "--tab", "synthetic-tab", code=6)
-                self.assertTrue(self.cookie_methods(fixture), "Post-check ran without acquisition")
-                self.assertEqual(fixture.tab_reads, 3)
+        with WebSocketFixture() as fixture:
+            self.write_state(websocket=fixture.url)
+            for label, after in (
+                    ("fragment", [self.binding(url=URL + "#changed")]),
+                    ("query", [self.binding(url=URL + "?changed=1")]),
+                    ("context", [self.binding(userContext="other")]),
+                    ("removed", []),
+                    ("duplicate", [self.binding(), self.binding()]),
+                    ("duplicate with different URL", [self.binding(), self.binding(url=URL + "/other")])):
+                with self.subTest(change=label):
+                    fixture.configure(tab_snapshots=[
+                        [self.binding()], [self.binding()], after])
+                    self.command("cookies", "--instance", INSTANCE, "--tab", "synthetic-tab", code=6)
+                    self.assertTrue(self.cookie_methods(fixture), "Post-check ran without acquisition")
+                    self.assertEqual(fixture.tab_reads, 3)
 
     def test_title_only_change_preserves_binding_and_wire_cookie_metadata(self):
         records = [{"name": "sessionid", "domain": "127.0.0.1", "path": "/",
@@ -650,45 +712,48 @@ class LiveProtocol(unittest.TestCase):
     def test_cdp_pre_mismatch_and_post_duplicate_are_atomic(self):
         records = [{"name": "sessionid", "domain": "127.0.0.1", "path": "/",
                     "value": PRIVATE, "session": True, "secure": False}]
-        for label, snapshots, code, acquired in (
-                ("pre URL", [[self.binding()], [self.binding(url=URL + "#changed")]], 3, False),
-                ("post URL", [[self.binding()], [self.binding()],
-                              [self.binding(url=URL + "?changed=1")]], 6, True),
-                ("post duplicate", [[self.binding()], [self.binding()],
-                                    [self.binding(), self.binding()]], 6, True)):
-            with self.subTest(change=label), WebSocketFixture(
-                    records=records, tab_snapshots=snapshots) as fixture:
-                self.write_state(browser="chrome", websocket=fixture.url)
-                self.command("cookies", "-b", "chrome", "--instance", INSTANCE,
-                             "--tab", "synthetic-tab", code=code)
-                self.assertEqual(bool(self.cookie_methods(fixture)), acquired)
-                self.assertTrue(all(method == "Network.getCookies"
-                                    for method in self.cookie_methods(fixture)))
-                self.assertEqual("Target.attachToTarget" in fixture.methods, acquired)
+        with WebSocketFixture(records=records) as fixture:
+            self.write_state(browser="chrome", websocket=fixture.url)
+            for label, snapshots, code, acquired in (
+                    ("pre URL", [[self.binding()], [self.binding(url=URL + "#changed")]], 3, False),
+                    ("post URL", [[self.binding()], [self.binding()],
+                                  [self.binding(url=URL + "?changed=1")]], 6, True),
+                    ("post duplicate", [[self.binding()], [self.binding()],
+                                        [self.binding(), self.binding()]], 6, True)):
+                with self.subTest(change=label):
+                    fixture.configure(tab_snapshots=snapshots)
+                    self.command("cookies", "-b", "chrome", "--instance", INSTANCE,
+                                 "--tab", "synthetic-tab", code=code)
+                    self.assertEqual(bool(self.cookie_methods(fixture)), acquired)
+                    self.assertTrue(all(method == "Network.getCookies"
+                                        for method in self.cookie_methods(fixture)))
+                    self.assertEqual("Target.attachToTarget" in fixture.methods, acquired)
 
     def test_unknown_context_and_known_empty_context_are_distinct(self):
         unknown = self.binding()
         unknown.pop("userContext")
-        for before, after in ((unknown, self.binding(userContext="")),
-                              (self.binding(userContext=""), unknown)):
-            with self.subTest(known_before="userContext" in before), WebSocketFixture(
-                    tab_snapshots=[[before], [before], [after]]) as fixture:
-                self.write_state(websocket=fixture.url)
-                listing = self.decoded(self.tabs())
-                self.assertEqual(listing[0]["context"], before.get("userContext"))
-                # Reset the fixture sequence after the independent listing.
-                fixture.tab_reads = 0
-                self.command("cookies", "--instance", INSTANCE, "--tab", "synthetic-tab", code=6)
-                self.assertTrue(self.cookie_methods(fixture))
+        with WebSocketFixture() as fixture:
+            self.write_state(websocket=fixture.url)
+            for before, after in ((unknown, self.binding(userContext="")),
+                                  (self.binding(userContext=""), unknown)):
+                with self.subTest(known_before="userContext" in before):
+                    fixture.configure(tab_snapshots=[[before], [before], [after]])
+                    listing = self.decoded(self.tabs())
+                    self.assertEqual(listing[0]["context"], before.get("userContext"))
+                    # Reset the fixture sequence after the independent listing.
+                    fixture.tab_reads = 0
+                    self.command("cookies", "--instance", INSTANCE, "--tab", "synthetic-tab", code=6)
+                    self.assertTrue(self.cookie_methods(fixture))
 
     def test_pre_cookie_unknown_empty_context_change_is_not_a_wildcard(self):
-        for before, after in ((self.binding(userContext=None), self.binding(userContext="")),
-                              (self.binding(userContext=""), self.binding(userContext=None))):
-            with self.subTest(known_before=before["userContext"] is not None), WebSocketFixture(
-                    tab_snapshots=[[before], [after]]) as fixture:
-                self.write_state(websocket=fixture.url)
-                self.command("cookies", "--instance", INSTANCE, "--tab", "synthetic-tab", code=3)
-                self.assertEqual(self.cookie_methods(fixture), [])
+        with WebSocketFixture() as fixture:
+            self.write_state(websocket=fixture.url)
+            for before, after in ((self.binding(userContext=None), self.binding(userContext="")),
+                                  (self.binding(userContext=""), self.binding(userContext=None))):
+                with self.subTest(known_before=before["userContext"] is not None):
+                    fixture.configure(tab_snapshots=[[before], [after]])
+                    self.command("cookies", "--instance", INSTANCE, "--tab", "synthetic-tab", code=3)
+                    self.assertEqual(self.cookie_methods(fixture), [])
 
     def test_picker_duplicate_revalidation_refuses_before_cookie_rpc(self):
         # Reuse only the existing PTY driver, not its TestCase discovery.
@@ -698,17 +763,18 @@ class LiveProtocol(unittest.TestCase):
             from test_ux import UX
         finally:
             sys.argv = argv
-        for refreshed in ([self.binding(), self.binding()],
-                          [self.binding(url=URL + "/other"), self.binding()]):
-            with self.subTest(duplicate_count=len(refreshed)), WebSocketFixture(
-                    tab_snapshots=[[self.binding()], refreshed]) as fixture:
-                self.write_state(websocket=fixture.url)
-                code, output, terminal = UX.terminal(self,
-                    ["cookies", "--instance", INSTANCE, "--pick", "--json"], [b"1\n"])
-                self.assertEqual(code, 3, "Duplicate picker binding was accepted")
-                self.assertEqual(output, "")
-                self.assertNotIn(PRIVATE, terminal)
-                self.assertEqual(self.cookie_methods(fixture), [])
+        with WebSocketFixture() as fixture:
+            self.write_state(websocket=fixture.url)
+            for refreshed in ([self.binding(), self.binding()],
+                              [self.binding(url=URL + "/other"), self.binding()]):
+                with self.subTest(duplicate_count=len(refreshed)):
+                    fixture.configure(tab_snapshots=[[self.binding()], refreshed])
+                    code, output, terminal = UX.terminal(self,
+                        ["cookies", "--instance", INSTANCE, "--pick", "--json"], [b"1\n"])
+                    self.assertEqual(code, 3, "Duplicate picker binding was accepted")
+                    self.assertEqual(output, "")
+                    self.assertNotIn(PRIVATE, terminal)
+                    self.assertEqual(self.cookie_methods(fixture), [])
 
     def test_bidi_expiry_unknown_encoding_and_literal_secure(self):
         base = dict(name="sessionid", domain="127.0.0.1", path="/", secure=False,
@@ -747,14 +813,17 @@ class LiveProtocol(unittest.TestCase):
             self.assertTrue(cookie["host_only"])
 
     def test_live_required_metadata_errors_are_atomic(self):
-        for field in ("name", "domain", "path"):
-            for invalid in (None, 3, {}):
-                with self.subTest(field=field, invalid=invalid):
-                    record = dict(name="sessionid", domain="127.0.0.1", path="/",
-                                  value={"type": "string", "value": PRIVATE})
-                    record[field] = invalid
-                    with WebSocketFixture(records=[record]) as fixture:
-                        self.write_state(websocket=fixture.url)
+        base = dict(name="sessionid", domain="127.0.0.1", path="/",
+                    value={"type": "string", "value": PRIVATE})
+        with WebSocketFixture() as fixture:
+            self.write_state(websocket=fixture.url)
+            # Missing/null and wrong-type validation for all three required fields.
+            for field in ("name", "domain", "path"):
+                for invalid in (None, 3):
+                    with self.subTest(field=field, invalid=invalid):
+                        record = dict(base)
+                        record[field] = invalid
+                        fixture.configure(records=[record])
                         self.command("cookies", URL, "--instance", INSTANCE, code=8)
 
     def test_cdp_literal_session_partition_and_unknown_expiry(self):

@@ -269,6 +269,9 @@ class UX(unittest.TestCase):
             self.assertEqual(json.loads(self.run_cli(*args).stdout)["count"], 4)
 
     def test_conflicts_fail_without_values(self):
+        # Parser-level --all/--fetch, URL, browser and legacy flag failures are
+        # covered by test_cli.py; keep UX-specific target, pick, name, format,
+        # color, repeated-option and legacy-mix conflicts plus no-value checks.
         cases = [("cookies", URL, "--url", URL), ("cookies", URL, URL),
                  ("session",), ("cookies",), ("cookies", URL, "--pick"),
                  ("session", "--tab", "1:1", "--pick"), ("tabs", "--pick"),
@@ -279,10 +282,9 @@ class UX(unittest.TestCase):
                  ("cookies", URL, "--browser", "firefox", "--browser", "chrome"),
                  ("cookies", URL, "--url", URL, "--url", URL),
                  ("cookies", URL, "--profile", str(self.profile)),
-                 ("cookies", "file:///synthetic"),
                  ("cookies", URL, "--backend", "unknown")]
         for command in ("session", "cookies"):
-            cases.extend((command, URL, flag) for flag in ("-f", "-a", "-c", "-s", "-acs"))
+            cases.extend((command, URL, flag) for flag in ("-f", "-acs"))
         for args in cases:
             with self.subTest(args=args):
                 self.run_cli("--profile", str(self.profile), *args, code=2)
@@ -341,16 +343,15 @@ class UX(unittest.TestCase):
                 self.assertEqual(redacted[key], "[redacted]")
 
     def test_unique_and_ambiguous_profile_defaults(self):
-        for defaults in ([False], [True], [False, True], [True, False]):
-            self.registry(defaults)
-            self.assertEqual(len(json.loads(self.run_cli("tabs", "--json").stdout)), 1)
-        for defaults in ([False, False], [True, True]):
-            self.registry(defaults)
-            for command, target in (("tabs", ()), ("session", (URL,)), ("cookies", (URL,))):
-                result = self.run_cli(command, *target, code=2)
-                self.assertIn("--profile", result.stderr)
-            self.assertEqual(len(json.loads(self.run_cli("tabs", "--profile", "Profile1",
-                                                        "--json").stdout)), 1)
+        # test_offline_extra.py covers the full default/alias matrix; keep one
+        # end-to-end automatic default and ambiguous-default UX check here.
+        self.registry([True])
+        self.assertEqual(len(json.loads(self.run_cli("tabs", "--json").stdout)), 1)
+        self.registry([False, False])
+        result = self.run_cli("tabs", "--json", code=2)
+        self.assertIn("--profile", result.stderr)
+        self.assertEqual(len(json.loads(self.run_cli("tabs", "--profile", "Profile1",
+                                                    "--json").stdout)), 1)
 
     def test_urls_order_duplicates_machine_and_redaction(self):
         urls = [URL, "https://other.test/日本語?x=" + "a" * 3000, URL]
@@ -374,17 +375,15 @@ class UX(unittest.TestCase):
         profiles = json.loads(self.run_cli("profiles", "--json").stdout)
         self.assertEqual([p["id"] for p in profiles], ["Profile0", "Profile1", "Profile7"])
         self.assertEqual([p["default"] for p in profiles], [False, False, True])
-        for command, target in (("tabs", ()), ("urls", ()),
-                                ("session", (URL,)), ("cookies", (URL,))):
+        for command, target in (("tabs", ()), ("session", (URL,))):
             with self.subTest(command=command):
                 automatic = json.loads(self.run_cli(command, *target, "--json").stdout)
                 explicit = json.loads(self.run_cli(command, *target, "--profile", "preferred",
                                                     "--json").stdout)
-                if command in ("tabs", "urls"):
+                if command == "tabs":
                     self.assertEqual(automatic, explicit)
                 else:
-                    key = "sessions" if command == "session" else "cookies"
-                    self.assertEqual(automatic[key], explicit[key])
+                    self.assertEqual(automatic["sessions"], explicit["sessions"])
         error = self.run_cli("extract", "-b", "firefox", "--url", URL, "-ac", code=2)
         self.assertIn("Firefox profile selection is ambiguous", error.stderr)
         self.assertEqual(json.loads(self.run_cli("extract", "-b", "firefox", "--url", URL,
@@ -393,11 +392,9 @@ class UX(unittest.TestCase):
     def test_firefox_explicit_directory_bypasses_malformed_registry(self):
         self.registry([True])
         (self.root / ".mozilla/firefox/profiles.ini").write_text("x" * 8192 + "\n")
-        for command, target in (("tabs", ()), ("cookies", (URL,))):
-            with self.subTest(command=command):
-                self.command(command, *target, "--json")
-                error = self.run_cli(command, *target, "--json", code=3)
-                self.assertIn("Invalid Firefox profile registry", error.stderr)
+        self.command("tabs", "--json")
+        error = self.run_cli("tabs", "--json", code=3)
+        self.assertIn("Invalid Firefox profile registry", error.stderr)
         missing = self.run_cli("tabs", "--profile", str(self.root / "missing"), code=3)
         self.assertIn("Cannot access profile directory", missing.stderr)
         self.assertNotIn("registry", missing.stderr)
@@ -473,23 +470,24 @@ class UX(unittest.TestCase):
         self.session_file([URL, "https://second.test/", "https://third.test/"])
         tabs = json.loads(self.command("tabs", "--json").stdout)
         original = json.loads(self.cache.read_text())
+        # Representative mutations only; test_tab_model.c covers the exhaustive
+        # decode/type matrix. Keep missing fields, wrong types, extra keys and
+        # entry ordering/count at the CLI boundary.
         mutations = []
         for field in ("version", "created", "profile", "context", "entries"):
             changed = copy.deepcopy(original)
             del changed[field]
             mutations.append(("missing " + field, changed))
-        for field, value in (("version", "1"), ("version", True), ("created", "0"),
-                             ("created", False), ("profile", None), ("context", ""),
-                             ("context", 0), ("entries", {})):
+        for field, value in (("version", "1"), ("created", False),
+                             ("profile", None), ("context", 0), ("entries", {})):
             changed = copy.deepcopy(original)
             changed[field] = value
             mutations.append(("type/scope " + field, changed))
         # Change an unselected entry, not just the first/selected binding.
         for field in ("ref", "id", "context", "generation"):
-            for value in (None, 0, {}, "changed"):
-                changed = copy.deepcopy(original)
-                changed["entries"][1][field] = value
-                mutations.append(("entry " + field, changed))
+            changed = copy.deepcopy(original)
+            changed["entries"][1][field] = 0
+            mutations.append(("entry " + field, changed))
             changed = copy.deepcopy(original)
             del changed["entries"][1][field]
             mutations.append(("entry missing " + field, changed))
@@ -520,26 +518,12 @@ class UX(unittest.TestCase):
         self.cache.unlink()
         self.command("urls", "--tab", tabs[0]["id"])
 
-    def test_cache_ttl_300_is_inclusive_and_future_is_refused(self):
+    def test_stale_cache_ref_is_refused(self):
         tab = json.loads(self.command("tabs", "--json").stdout)[0]
         cache = json.loads(self.cache.read_text())
-        # No clock injection into production: accept a measurement only when
-        # the entire subprocess ran in the same wall-clock second.
-        for age, expected in ((300, 0), (301, 3), (-30, 3)):
-            for attempt in range(8):
-                while time.time() % 1 > 0.2:
-                    time.sleep(0.01)
-                now = int(time.time())
-                self.cache.write_text(json.dumps(dict(cache, created=now - age)))
-                result = subprocess.run([BINARY, "urls", "--profile", str(self.profile),
-                    "--tab", tab["ref"]], env=self.env, capture_output=True, text=True, timeout=10)
-                if int(time.time()) == now:
-                    self.assertEqual(result.returncode, expected, result.stderr)
-                    if expected:
-                        self.assertEqual(result.stdout, "")
-                    break
-            else:
-                self.fail("Could not measure TTL within one wall-clock second")
+        self.cache.write_text(json.dumps(dict(cache, created=int(time.time()) - 3600)))
+        # Exact 300/301s and future-clock boundaries live in test_tab_model.c.
+        self.command("urls", "--tab", tab["ref"], code=3)
 
     def test_picker_checks_exact_scope_before_cookie_acquisition(self):
         self.db.close()

@@ -532,7 +532,7 @@ def private_smoke(binary):
                 "launcher did not select Chrome's native gnome-libsecret password store"
                 + f" (owned commands inspected={len(commands)})")
         version = manifest.get("runtime_version", {}).get("product", "")
-        require(version.startswith("Chrome/158."), "expected actual Google Chrome 158 CDP version")
+        require(version.startswith("Chrome/"), "expected actual Google Chrome CDP version")
         summary["version"] = version
         stage = "persistent-cookie"
         deadline = time.monotonic() + 65

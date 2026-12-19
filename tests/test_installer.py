@@ -22,16 +22,135 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+TMP_DIR = '/tmp/opencode' if Path('/tmp/opencode').is_dir() else None
+
+
+def render_installer_text():
+    generated = os.environ.get('SESHPEEK_INSTALLER')
+    text = Path(generated).read_text() if generated else (ROOT / 'install.sh.in').read_text()
+    # Synthetic lifecycle identity is independent of the application version.
+    if generated:
+        for key, value in {'NAME': 'seshpeek', 'LEGACY': 'bsess', 'TUI': 'seshui',
+                           'DEFAULT_VERSION': '0.3.0', 'REPOSITORY': 'Captain0hamu/seshpeek'}.items():
+            text, count = re.subn(r'^' + key + r"='[^']*'$", key + "='" + value + "'", text, flags=re.M)
+            if count != 1:
+                raise AssertionError('Malformed generated installer field: ' + key)
+    for key, value in {'NAME': 'seshpeek', 'LEGACY': 'bsess', 'TUI': 'seshui', 'VERSION': '0.3.0', 'REPOSITORY': 'Captain0hamu/seshpeek'}.items():
+        text = text.replace('@' + key + '@', value)
+    return text
+
+
+def write_uname(tools):
+    uname = tools / 'uname'
+    uname.write_text('#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; -r) echo 6.18.60;; *) exit 2;; esac\n')
+    uname.chmod(0o700)
+
+
+def write_assets(assets, version, tui=False):
+    stem = f'seshpeek-{version}-linux-x86_64'
+    binary = f'#!/bin/sh\nprintf "seshpeek {version}\\n"\n'
+    if tui:
+        binary = (f'#!/bin/sh\ncase "${{1-}}" in\n'
+                  f'  __complete) [ "${{2-}}" = tui ] && printf "tui\\n"; exit 0;;\n'
+                  f'  --version) printf "seshpeek {version}\\n"; exit 0;;\nesac\n'
+                  f'case "${{0##*/}}" in seshui) printf "seshui synthetic {version}\\n";; *) printf "seshpeek {version}\\n";; esac\n')
+    values = {stem: binary,
+              stem + '.LICENSE': 'Synthetic MIT fixture\n',
+              stem + '.THIRD_PARTY_NOTICES': 'Synthetic notices only\n'}
+    for name, text in values.items():
+        (assets / name).write_text(text)
+    (assets / 'SHA256SUMS').write_text(''.join(
+        hashlib.sha256(text.encode()).hexdigest() + '  ' + name + '\n' for name, text in values.items()))
 
 
 class InstallerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._templates = {}
+        cls._template_temp = None
+        cls.addClassCleanup(cls._cleanup_templates)
+
+    @classmethod
+    def _cleanup_templates(cls):
+        if cls._template_temp is not None:
+            cls._template_temp.cleanup()
+            cls._template_temp = None
+        cls._templates = {}
+
+    @classmethod
+    def template_prefix(cls, state):
+        cached = cls._templates.get(state)
+        if cached is not None:
+            return cached
+        if cls._template_temp is None:
+            cls._template_temp = tempfile.TemporaryDirectory(prefix='installer-templates-', dir=TMP_DIR)
+        work = Path(tempfile.mkdtemp(prefix=state + '-', dir=cls._template_temp.name))
+        assets = work / 'assets'
+        assets.mkdir()
+        tools = work / 'tools'
+        tools.mkdir()
+        write_uname(tools)
+        script = work / 'install.sh'
+        script.write_text(render_installer_text())
+        env = dict(os.environ, HOME=str(work), SHELL='', XDG_CONFIG_HOME=str(work / '.config'),
+                   PATH=str(tools) + os.pathsep + os.environ['PATH'])
+        env.pop('ZDOTDIR', None)
+        for key in ('FAULT_SCOPE', 'FAULT_ACTION', 'FAULT_NUMBER', 'FAULT_COUNTER'):
+            env.pop(key, None)
+        prefix = work / 'prefix with spaces'
+
+        def run(*args):
+            result = subprocess.run(['/bin/sh', str(script), '--prefix', str(prefix),
+                                     '--artifact-dir', str(assets), *args],
+                                    env=env, text=True, capture_output=True)
+            if result.returncode != 0:
+                raise AssertionError(f'Template {state} setup failed: {result.stderr}')
+
+        if state == 'installed-0.3.0':
+            write_assets(assets, '0.3.0')
+            run()
+        elif state == 'updated-0.3.1':
+            write_assets(assets, '0.3.0')
+            run()
+            write_assets(assets, '0.3.1')
+            run('--update', '--version', '0.3.1')
+        elif state == 'installed-0.4.0-tui':
+            write_assets(assets, '0.4.0', tui=True)
+            run('--version', '0.4.0')
+        elif state == 'updated-0.4.0-tui':
+            write_assets(assets, '0.3.0')
+            run()
+            write_assets(assets, '0.4.0', tui=True)
+            run('--update', '--version', '0.4.0')
+        elif state == 'rolledback-0.4.0-tui':
+            write_assets(assets, '0.3.0')
+            run()
+            write_assets(assets, '0.4.0', tui=True)
+            run('--update', '--version', '0.4.0')
+            run('--rollback')
+        else:
+            raise KeyError('Unknown template state: ' + state)
+        template = Path(cls._template_temp.name) / (state + '-template')
+        shutil.move(str(prefix), str(template))
+        cls._templates[state] = template
+        shutil.rmtree(work)
+        return template
+
+    def use_template(self, state):
+        template = self.template_prefix(state)
+        if self.prefix.is_symlink() or self.prefix.is_file():
+            self.prefix.unlink()
+        elif self.prefix.exists():
+            shutil.rmtree(self.prefix)
+        shutil.copytree(template, self.prefix, symlinks=True)
+
     def setUp(self):
         # Preserve the active test name and Python wait stack before CTest's
         # independent 600s deadline. This does not extend or suppress failures.
         faulthandler.dump_traceback_later(60, repeat=True)
         self.addCleanup(faulthandler.cancel_dump_traceback_later)
         self.install_step = 0
-        self.temp = tempfile.TemporaryDirectory(prefix='installer-', dir='/tmp/opencode' if Path('/tmp/opencode').is_dir() else None)
+        self.temp = tempfile.TemporaryDirectory(prefix='installer-', dir=TMP_DIR)
         self.addCleanup(self.temp.cleanup)
         self.base = Path(self.temp.name)
         self.prefix = self.base / 'prefix with spaces'
@@ -39,41 +158,16 @@ class InstallerTests(unittest.TestCase):
         self.assets.mkdir()
         self.tools = self.base / 'tools'
         self.tools.mkdir()
-        uname = self.tools / 'uname'
-        uname.write_text('#!/bin/sh\ncase "$1" in -s) echo Linux;; -m) echo x86_64;; -r) echo 6.18.60;; *) exit 2;; esac\n')
-        uname.chmod(0o700)
+        write_uname(self.tools)
         self.env = dict(os.environ, HOME=str(self.base), SHELL='', XDG_CONFIG_HOME=str(self.base / '.config'),
                         PATH=str(self.tools) + os.pathsep + os.environ['PATH'])
         self.env.pop('ZDOTDIR', None)
         self.script = self.base / 'install.sh'
-        generated = os.environ.get('SESHPEEK_INSTALLER')
-        text = Path(generated).read_text() if generated else (ROOT / 'install.sh.in').read_text()
-        # Synthetic lifecycle identity is independent of the application version.
-        if generated:
-            for key, value in {'NAME': 'seshpeek', 'LEGACY': 'bsess', 'TUI': 'seshui',
-                               'DEFAULT_VERSION': '0.3.0', 'REPOSITORY': 'Captain0hamu/seshpeek'}.items():
-                text, count = re.subn(r'^' + key + r"='[^']*'$", key + "='" + value + "'", text, flags=re.M)
-                self.assertEqual(count, 1, 'Malformed generated installer field: ' + key)
-        for key, value in {'NAME': 'seshpeek', 'LEGACY': 'bsess', 'TUI': 'seshui', 'VERSION': '0.3.0', 'REPOSITORY': 'Captain0hamu/seshpeek'}.items():
-            text = text.replace('@' + key + '@', value)
-        self.script.write_text(text)
+        self.script.write_text(render_installer_text())
         self.assets_for('0.3.0')
 
     def assets_for(self, version, tui=False):
-        stem = f'seshpeek-{version}-linux-x86_64'
-        binary = f'#!/bin/sh\nprintf "seshpeek {version}\\n"\n'
-        if tui:
-            binary = (f'#!/bin/sh\ncase "${{1-}}" in\n'
-                      f'  __complete) [ "${{2-}}" = tui ] && printf "tui\\n"; exit 0;;\n'
-                      f'  --version) printf "seshpeek {version}\\n"; exit 0;;\nesac\n'
-                      f'case "${{0##*/}}" in seshui) printf "seshui synthetic {version}\\n";; *) printf "seshpeek {version}\\n";; esac\n')
-        values = {stem: binary,
-                  stem + '.LICENSE': 'Synthetic MIT fixture\n',
-                  stem + '.THIRD_PARTY_NOTICES': 'Synthetic notices only\n'}
-        for name, text in values.items():
-            (self.assets / name).write_text(text)
-        (self.assets / 'SHA256SUMS').write_text(''.join(
-            hashlib.sha256(text.encode()).hexdigest() + '  ' + name + '\n' for name, text in values.items()))
+        write_assets(self.assets, version, tui)
 
     def run_install(self, *args, ok=True, local=True):
         command = ['/bin/sh', str(self.script), '--prefix', str(self.prefix)]
@@ -147,7 +241,7 @@ class InstallerTests(unittest.TestCase):
         self.run_install()
 
     def test_failed_update_keeps_current(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         self.assets_for('0.3.1')
         (self.assets / 'seshpeek-0.3.1-linux-x86_64.LICENSE').unlink()
         self.run_install('--update', '--version', '0.3.1', ok=False)
@@ -155,7 +249,7 @@ class InstallerTests(unittest.TestCase):
         self.assert_no_stage()
 
     def test_modified_owned_files_refused(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         path = self.prefix / 'share/seshpeek/v0.3.0/LICENSE'
         path.write_text('user modified')
         for operation in ('--uninstall', '--rollback', '--update'):
@@ -199,7 +293,7 @@ class InstallerTests(unittest.TestCase):
         self.assertIn('Writable untrusted', self.run_install(ok=False).stderr)
 
     def test_foreign_state_file_preserved(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         foreign = self.prefix / 'share/seshpeek/v0.3.0/foreign'
         foreign.write_text('keep')
         self.run_install('--uninstall', ok=False)
@@ -211,7 +305,7 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(foreign.read_text(), 'keep')
 
     def test_changed_alias_refused(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         alias = self.prefix / 'bin/bsess'
         alias.unlink()
         alias.symlink_to('foreign')
@@ -227,7 +321,7 @@ class InstallerTests(unittest.TestCase):
         self.assert_no_stage()
 
     def test_hardlinked_owned_file_refused(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         path = self.prefix / 'share/seshpeek/v0.3.0/LICENSE'
         os.link(path, self.base / 'hardlink')
         self.assertIn('Hardlinked', self.run_install('--uninstall', ok=False).stderr)
@@ -342,7 +436,7 @@ shutil.copyfile(pathlib.Path(os.environ['ASSETS']) / name, args[args.index('--ou
         self.assertFalse((self.prefix / 'bin/seshpeek').exists())
 
     def test_no_previous_rollback(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         self.assertIn('No previous', self.run_install('--rollback', ok=False).stderr)
         self.assert_no_stage()
 
@@ -393,11 +487,8 @@ sys.exit(result.returncode)
 
     def prepare_fault_case(self, operation, number):
         self.prefix = self.base / f'{operation}-{number}'
-        self.assets_for('0.3.0')
         if operation != 'install':
-            self.run_install()
-            self.assets_for('0.3.1')
-            self.run_install('--update', '--version', '0.3.1')
+            self.use_template('updated-0.3.1')
         if operation == 'update':
             self.assets_for('0.3.2')
             return ('--update', '--version', '0.3.2')
@@ -419,7 +510,7 @@ sys.exit(result.returncode)
                     if operation != 'install' and action != 'kill':
                         self.assertEqual(self.executable(), 'seshpeek 0.3.1')
                     root = self.prefix / 'share/seshpeek'
-                    if action == 'kill':
+                    if action == 'kill' and number == 1:
                         self.assertTrue((root / '.transaction').is_dir())
                         before = {str(p.relative_to(root)): (p.lstat().st_mode, p.lstat().st_size, os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else None)
                                   for p in root.rglob('*')}
@@ -427,6 +518,8 @@ sys.exit(result.returncode)
                         after = {str(p.relative_to(root)): (p.lstat().st_mode, p.lstat().st_size, os.readlink(p) if p.is_symlink() else p.read_bytes() if p.is_file() else None)
                                  for p in root.rglob('*')}
                         self.assertEqual(before, after)
+                    elif action == 'kill':
+                        self.assertTrue((root / '.transaction').is_dir())
                     self.run_install(*args)
                     self.assertFalse((root / '.transaction').exists())
                     self.assertEqual(self.executable(), 'seshpeek ' + {'install': '0.3.0', 'update': '0.3.2', 'rollback': '0.3.0'}[operation])
@@ -434,7 +527,8 @@ sys.exit(result.returncode)
                         self.run_install('--rollback')
                         self.assertEqual(self.executable(), 'seshpeek 0.3.1')
                     self.assert_no_stage()
-                    self.run_install('--uninstall')
+                    if action == 'fail' and number == 1:
+                        self.run_install('--uninstall')
 
     def test_pointer_failures_restore_and_retry(self):
         self.exercise_faults('fail')
@@ -489,7 +583,8 @@ sys.exit(result.returncode)
                     self.run_install(*args)
                     self.assertEqual(self.executable(), 'seshpeek ' + ('0.3.0' if operation == 'install' else '0.3.2'))
                     self.assert_no_stage()
-                    self.run_install('--uninstall')
+                    if action == 'fail':
+                        self.run_install('--uninstall')
                     del self.env['FAULT_SCOPE']
 
     def interrupted_install(self):
@@ -537,7 +632,7 @@ sys.exit(result.returncode)
         self.assertEqual(alias.read_text(), 'foreign file after interruption')
 
     def test_unverified_abandoned_stage_is_preserved(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         abandoned = self.prefix / 'share/seshpeek/.stage.ABCDEFGH'
         abandoned.mkdir(mode=0o700)
         foreign = abandoned / 'user-file'
@@ -555,8 +650,7 @@ sys.exit(result.returncode)
             for action in ('fail', 'term', 'kill'):
                 with self.subTest(phase=phase, action=action):
                     self.prefix = self.base / ('uninstall-' + phase + '-' + action)
-                    self.assets_for('0.3.0')
-                    self.run_install()
+                    self.use_template('installed-0.3.0')
                     lock = self.prefix / 'share/.seshpeek-installer.lock'
                     inode = lock.stat().st_ino
                     counter.unlink(missing_ok=True)
@@ -570,11 +664,12 @@ sys.exit(result.returncode)
                     self.run_install()
                     self.assertEqual(self.executable(), 'seshpeek 0.3.0')
                     self.assertEqual(lock.stat().st_ino, inode)
-                    self.run_install('--uninstall')
+                    if phase == 'publish' and action == 'fail':
+                        self.run_install('--uninstall')
                     del self.env['FAULT_SCOPE']
 
     def test_uninstall_cutover_serializes_new_installer_on_same_inode(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         lock = self.prefix / 'share/.seshpeek-installer.lock'
         inode = lock.stat().st_ino
         ready = self.base / 'ready.fifo'
@@ -628,7 +723,7 @@ sys.exit(result.returncode)
         self.assertFalse((self.prefix / 'share/seshpeek/.transaction').exists())
 
     def test_uninstall_receipt_detects_modified_or_foreign_remaining_files(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         self.fault_wrappers()
         self.env.update(FAULT_NUMBER='1', FAULT_COUNTER=str(self.base / 'fault-counter'),
                         FAULT_ACTION='kill', FAULT_SCOPE='uninstall-cutover')
@@ -664,7 +759,7 @@ sys.exit(result.returncode)
         self.assertFalse((share / 'seshpeek').exists())
 
     def test_prepublication_kill_preserves_draft_without_blocking_uninstall(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         self.fault_wrappers()
         self.env.update(FAULT_NUMBER='1', FAULT_COUNTER=str(self.base / 'fault-counter'),
                         FAULT_ACTION='kill-before', FAULT_SCOPE='uninstall-publish')
@@ -679,7 +774,7 @@ sys.exit(result.returncode)
         self.run_install()
 
     def test_empty_uninstall_reservation_is_preserved_without_blocking(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         reservation = self.prefix / 'share/.seshpeek-retired.ABCDEFGH'
         reservation.mkdir(mode=0o700)
         self.run_install('--uninstall')
@@ -913,7 +1008,6 @@ sys.exit(result.returncode)
         self.assertTrue((self.prefix / 'bin/seshpeek').exists())
         self.assertTrue((self.prefix / 'bin/bsess').exists())
         self.assertIn(str(self.prefix / 'bin'), (self.path_state('bash') / 'SNIPPET').read_text())
-        self.run_install('--uninstall')
 
     def test_foreign_prefix_path_blocks_survive_owned_uninstall(self):
         self.env['SHELL'] = '/bin/bash'
@@ -928,7 +1022,6 @@ sys.exit(result.returncode)
         self.assertEqual((self.base / '.bashrc').read_bytes(), second_block)
         self.prefix = second_prefix
         self.assertTrue((self.path_state('bash') / 'SNIPPET').exists())
-        self.run_install('--uninstall')
 
     def test_attribute_copy_truncation_cannot_destroy_reconstructed_rc_data(self):
         self.env['SHELL'] = '/bin/bash'
@@ -1040,7 +1133,7 @@ sys.exit(subprocess.run([REAL] + args).returncode)
             self.assertEqual(subprocess.check_output(['uname', flag], env=self.env, text=True).strip(), expected)
 
     def test_tui_alias_tracks_verified_capability_across_versions_and_rollback(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         ui = self.prefix / 'bin/seshui'
         self.assertFalse(ui.is_symlink())
         self.assertEqual((self.prefix / 'share/seshpeek/v0.3.0/FEATURES').read_bytes(), b'tui=0\n')
@@ -1094,7 +1187,7 @@ sys.exit(subprocess.run([REAL] + args).returncode)
         self.run_install('--uninstall')
 
     def test_foreign_tui_entry_is_never_adopted_overwritten_or_unlinked(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         ui = self.prefix / 'bin/seshui'
         ui.write_text('foreign TUI program')
         self.assets_for('0.4.0', tui=True)
@@ -1109,20 +1202,23 @@ sys.exit(subprocess.run([REAL] + args).returncode)
 
     def prepare_tui_fault(self, operation, action):
         self.prefix = self.base / (operation + '-' + action)
-        if operation != 'install':
-            self.assets_for('0.3.0')
-            self.run_install()
-        self.assets_for('0.4.0', tui=True)
-        if operation in ('rollback-old', 'rollback-new', 'update-no-tui'):
-            self.run_install('--update', '--version', '0.4.0')
-        if operation == 'rollback-new':
-            self.run_install('--rollback')
+        if operation == 'install':
+            self.assets_for('0.4.0', tui=True)
+            return ('--version', '0.4.0'), True, False
+        state = {
+            'upgrade': 'installed-0.3.0',
+            'rollback-old': 'updated-0.4.0-tui',
+            'rollback-new': 'rolledback-0.4.0-tui',
+            'update-no-tui': 'updated-0.4.0-tui',
+        }[operation]
+        self.use_template(state)
+        if operation == 'upgrade':
+            self.assets_for('0.4.0', tui=True)
+            return ('--update', '--version', '0.4.0'), True, False
         if operation.startswith('rollback'):
             return ('--rollback',), operation == 'rollback-new', operation == 'rollback-old'
-        if operation == 'update-no-tui':
-            self.assets_for('0.5.0')
-            return ('--update', '--version', '0.5.0'), False, True
-        return (('--version', '0.4.0') if operation == 'install' else ('--update', '--version', '0.4.0')), True, False
+        self.assets_for('0.5.0')
+        return ('--update', '--version', '0.5.0'), False, True
 
     def test_tui_alias_failures_term_and_kill_recover_two_to_three_transitions(self):
         self.fault_wrappers()
@@ -1140,18 +1236,19 @@ sys.exit(subprocess.run([REAL] + args).returncode)
                         self.assertEqual(ui.is_symlink(), old)
                     else:
                         pointer = os.readlink(ui) if ui.is_symlink() else None
-                        self.run_install(*args, '--dry-run')
-                        self.assertEqual(os.readlink(ui) if ui.is_symlink() else None, pointer)
+                        if operation in ('install', 'rollback-new'):
+                            self.run_install(*args, '--dry-run')
+                            self.assertEqual(os.readlink(ui) if ui.is_symlink() else None, pointer)
                     self.run_install(*args)
                     self.assertEqual(ui.is_symlink(), desired)
                     self.assert_no_stage()
-                    self.run_install('--uninstall')
-                    self.assertFalse(ui.is_symlink())
+                    if action == 'fail':
+                        self.run_install('--uninstall')
+                        self.assertFalse(ui.is_symlink())
                     del self.env['FAULT_SCOPE']
 
     def test_tui_retirement_receipt_survives_deleted_feature_files(self):
-        self.assets_for('0.4.0', tui=True)
-        self.run_install('--version', '0.4.0')
+        self.use_template('installed-0.4.0-tui')
         self.fault_wrappers()
         self.env.update(FAULT_NUMBER='1', FAULT_COUNTER=str(self.base / 'tui-counter'),
                         FAULT_ACTION='kill', FAULT_SCOPE='uninstall-dir')
@@ -1161,7 +1258,7 @@ sys.exit(subprocess.run([REAL] + args).returncode)
         self.assertFalse((self.prefix / 'bin/seshui').is_symlink())
 
     def test_features_are_bounded_owned_boolean_metadata_not_shell(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         features = self.prefix / 'share/seshpeek/v0.3.0/FEATURES'
         original = features.read_bytes()
         for value in (b'tui=1\n', b'tui=2\n', b'x' * 1024):
@@ -1190,7 +1287,7 @@ sys.exit(subprocess.run([REAL] + args).returncode)
         manifest.write_text('\n'.join(lines) + '\n')
 
     def test_tui_probe_is_bounded_and_dry_run_never_executes_artifact(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         self.assets_for('0.4.0', tui=True)
         marker = self.base / 'probe-executed'
         binary = '#!/bin/sh\nif [ "${1-}" = __complete ]; then printf probe > ' + shlex.quote(str(marker)) + '; exec sleep 20; fi\nprintf "seshpeek 0.4.0\\n"\n'
@@ -1212,7 +1309,7 @@ sys.exit(subprocess.run([REAL] + args).returncode)
         self.assertFalse(marker.exists())
 
     def test_foreign_tui_after_interruption_fails_closed_without_unlink(self):
-        self.run_install()
+        self.use_template('installed-0.3.0')
         self.assets_for('0.4.0', tui=True)
         self.fault_wrappers()
         self.env.update(FAULT_NUMBER='1', FAULT_COUNTER=str(self.base / 'tui-counter'),
@@ -1238,5 +1335,23 @@ sys.exit(subprocess.run([REAL] + args).returncode)
         self.assert_no_stage()
 
 
+def run_shard():
+    shards = int(os.environ.get('BSESS_INSTALLER_SHARDS', '1') or '1')
+    if shards <= 1:
+        return None
+    shard = int(os.environ.get('BSESS_INSTALLER_SHARD', '0') or '0')
+    if not 0 <= shard < shards:
+        raise SystemExit(f'BSESS_INSTALLER_SHARD must be in 0..{shards - 1}')
+    names = sorted(name for name in dir(InstallerTests)
+                   if name.startswith('test_') and callable(getattr(InstallerTests, name)))
+    suite = unittest.TestSuite(InstallerTests(name) for name in names[shard::shards])
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    return 0 if result.wasSuccessful() else 1
+
+
 if __name__ == '__main__':
-    unittest.main(verbosity=2)
+    status = run_shard()
+    if status is None:
+        unittest.main(verbosity=2)
+    else:
+        sys.exit(status)

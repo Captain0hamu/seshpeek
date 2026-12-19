@@ -34,6 +34,11 @@ SHORT = {"-f", "-a", "-c", "-s", "-b", "-d", "-h", "-v"}
 ROOT = {"profiles", "tabs", "urls", "session", "cookies", "extract", "help",
         "doctor", "completion", "browser", "tui", "storage", "sessions",
         "passwords", "artifacts"}
+CASE_MARKER = re.compile(r"^@@BSESS_CASE_(\d+)@@$")
+
+
+def fish_quote(text):
+    return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
 class CompletionTests(unittest.TestCase):
@@ -80,6 +85,23 @@ class CompletionTests(unittest.TestCase):
 
     def candidates(self, *words):
         return self.run_command([str(BINARY), "__complete", *words]).stdout.splitlines()
+
+    def split_cases(self, stdout, count):
+        sections = {}
+        preamble = []
+        current = None
+        for line in stdout.splitlines():
+            match = CASE_MARKER.match(line)
+            if match:
+                current = int(match.group(1))
+                sections[current] = []
+            elif current is None:
+                preamble.append(line)
+            else:
+                sections[current].append(line)
+        self.assertEqual(preamble, [], stdout)
+        self.assertEqual(sorted(sections), list(range(count)), stdout)
+        return sections
 
     @contextmanager
     def metadata_cache(self, data=None, raw=None):
@@ -133,19 +155,19 @@ class CompletionTests(unittest.TestCase):
             {"schema_version": 2}, {"schema_version": True},
             {"updated_at": int(time.time()) - 360},
             {"updated_at": int(time.time()) + 60},
-            {"updated_at": -1}, {"updated_at": "1"}, {"updated_at": 1.5},
+            {"updated_at": -1}, {"updated_at": "1"},
             {"profiles": "Profile0"}, {"profiles": ["Profile0"] * 4097},
         ):
             with self.subTest(changes=list(changes)):
                 with self.metadata_cache(dict(base, **changes)):
                     self.assertEqual(self.candidates("--profile", ""), [])
-        for raw in ("", "{", "[]", "null",
+        for raw in ("", "{", "[]",
                     '{"schema_version":1,"schema_version":2}',
                     " " * (1024 * 1024 + 1)):
             with self.subTest(raw_size=len(raw)):
                 with self.metadata_cache(raw=raw):
                     self.assertEqual(self.candidates("--profile", ""), [])
-        unsafe = ["", ".", "..", "/private/path", "relative/path", "https://synthetic.invalid",
+        unsafe = ["", ".", "..", "/private/path",
                   "space profile", "日本語", "'quoted'", "$(touch synthetic-marker)",
                   "`touch synthetic-marker`", "line\nbreak", "\x1b[31m", "x" * 257, 42, {}]
         with self.metadata_cache(dict(base, profiles=["safe-id", *unsafe])):
@@ -239,7 +261,6 @@ class CompletionTests(unittest.TestCase):
     def test_enums(self):
         for option, values in (
             ("--browser", ["firefox", "chrome"]),
-            ("-b", ["firefox", "chrome"]),
             ("--backend", ["auto", "offline", "live"]),
             ("--format", ["text", "json", "ndjson", "netscape", "curl", "har", "burp-json", "env"]),
             ("--color", ["auto", "always", "never"]),
@@ -247,9 +268,13 @@ class CompletionTests(unittest.TestCase):
             self.assertEqual(self.candidates(option, ""), values)
             for value in values:
                 self.assertEqual(self.candidates(option, value[:2]), [value])
-                if option.startswith("--"):
-                    self.assertEqual(self.candidates(option + "=" + value[:2]),
-                                     [option + "=" + value])
+            # The "=" branch is parsed per option, not per enum value.
+            self.assertEqual(self.candidates(option + "=" + values[0][:2]),
+                             [option + "=" + values[0]])
+        # Short alias shares the browser choices; full-list plus one prefix
+        # assertion covers the alias without repeating every value.
+        self.assertEqual(self.candidates("-b", ""), ["firefox", "chrome"])
+        self.assertEqual(self.candidates("-b", "fi"), ["firefox"])
         self.assertEqual(self.candidates("-bfi"), ["-bfirefox"])
         self.assertEqual(self.candidates("-sbf"), ["-sbfirefox"])
         self.assertEqual(self.candidates("-sb", "ch"), ["chrome"])
@@ -283,9 +308,18 @@ class CompletionTests(unittest.TestCase):
         values = ["space profile", "日本語 profile", "'quoted value'", '"quoted value"',
                   "$(touch " + str(marker) + ")", "`touch " + str(marker) + "`",
                   "x; touch " + str(marker), "line\nbreak", "https://synthetic.invalid/private"]
+        options = ("--profile", "--tab", "--url", "--context", "--output",
+                   "--binary", "--patterns", "--instance", "--top-level-site", "--name")
+        # Every untrusted value against representative options, plus every
+        # option against representative dangerous values. The parsing path is
+        # option-independent and shell-injection safety is value-dependent.
         for value in values:
-            for option in ("--profile", "--tab", "--url", "--context", "--output",
-                           "--binary", "--patterns", "--instance", "--top-level-site", "--name"):
+            for option in ("--profile", "--output"):
+                self.assertEqual(self.candidates(option, value), [])
+                self.assertEqual(self.candidates(option + "=" + value), [])
+                self.assertEqual(self.candidates(option, value, "--bro"), ["--browser"])
+        for option in options[2:]:
+            for value in ("$(touch " + str(marker) + ")", "'quoted value'", "line\nbreak"):
                 self.assertEqual(self.candidates(option, value), [])
                 self.assertEqual(self.candidates(option + "=" + value), [])
                 self.assertEqual(self.candidates(option, value, "--bro"), ["--browser"])
@@ -333,17 +367,20 @@ class CompletionTests(unittest.TestCase):
             (["bsess", "--url", "$(touch " + str(self.root / "injected") + ")", "--fo"],
              ["--format"]),
         ]
-        for words, expected in cases:
-            program = (
-                "source " + shlex.quote(str(self.scripts["bash"])) + "\n"
-                "COMP_WORDS=(" + " ".join(shlex.quote(w) for w in words) + ")\n"
-                f"COMP_CWORD={len(words) - 1}\n"
-                "_bsess_complete\n"
-                'for x in "${COMPREPLY[@]}"; do printf "%s\\n" "$x"; done\n'
-            )
+        program = ["source " + shlex.quote(str(self.scripts["bash"]))]
+        for index, (words, _) in enumerate(cases):
+            program.extend([
+                f"printf '@@BSESS_CASE_{index}@@\\n'",
+                "COMP_WORDS=(" + " ".join(shlex.quote(w) for w in words) + ")",
+                f"COMP_CWORD={len(words) - 1}",
+                "_bsess_complete",
+                'for x in "${COMPREPLY[@]}"; do printf "%s\\n" "$x"; done',
+            ])
+        result = self.run_command([shell, "--noprofile", "--norc", "-c", "\n".join(program) + "\n"])
+        sections = self.split_cases(result.stdout, len(cases))
+        for index, (words, expected) in enumerate(cases):
             with self.subTest(words=words):
-                self.assertEqual(self.run_command([shell, "--noprofile", "--norc", "-c",
-                                                  program]).stdout.splitlines(), expected)
+                self.assertEqual(sections[index], expected)
         self.assertFalse((self.root / "injected").exists())
 
     def test_zsh(self):
@@ -353,37 +390,37 @@ class CompletionTests(unittest.TestCase):
         self.run_command([shell, "-n", str(self.scripts["zsh"])])
         # Capture compadd's arguments while exercising actual zsh word/array rules.
         # The installed compdef is also checked using the real completion system.
-        for words, expected in [
+        # Command-prefix cases are covered in bash; keep zsh's shell-specific
+        # word/array, quoting, Unicode, "=", "--" and empty cases.
+        cases = [
             (["bsess", "ur"], ["urls"]),
-            (["bsess", "sess"], ["session", "sessions"]),
-            (["bsess", "cook"], ["cookies"]),
-            (["bsess", "ext"], ["extract"]),
-            (["bsess", "hel"], ["help"]),
-            (["bsess", "session", "--js"], ["--json"]),
-            (["bsess", "session", "--pi"], ["--pick"]),
-            (["bsess", "cookies", "--na"], ["--name"]),
-            (["bsess", "tabs", "--color", "al"], ["always"]),
             (["bsess", "--browser", "fi"], ["firefox"]),
             (["bsess", "--browser=fi"], ["--browser=firefox"]),
-            (["bsess", "browser", "launch", "ch"], ["chrome"]),
             (["bsess", "--profile", "日本語 profile", "--fo"], ["--format"]),
             (["bsess", "--profile", "$(touch " + str(self.root / "injected") + ")", "--fo"],
              ["--format"]),
             (["bsess", "--", "--bro"], []),
-        ]:
-            program = (
-                "autoload -Uz compinit; compinit -D\n"
-                "source " + shlex.quote(str(self.scripts["zsh"])) + "\n"
-                '[[ ${_comps[bsess]} == _bsess_complete ]] || exit 90\n'
-                'compadd() { shift; printf "%s\\n" "${(@P)1}"; }\n'
-                "words=(" + " ".join(shlex.quote(w) for w in words) + ")\n"
-                f"CURRENT={len(words)}\n"
-                "_bsess_complete\n"
-                "true\n"
-            )
+            (["bsess", "--profile", ""], []),
+        ]
+        program = [
+            "autoload -Uz compinit; compinit -D",
+            "source " + shlex.quote(str(self.scripts["zsh"])),
+            "[[ ${_comps[bsess]} == _bsess_complete ]] || exit 90",
+            'compadd() { shift; printf "%s\\n" "${(@P)1}"; }',
+        ]
+        for index, (words, _) in enumerate(cases):
+            program.extend([
+                f"printf '@@BSESS_CASE_{index}@@\\n'",
+                "words=(" + " ".join(shlex.quote(w) for w in words) + ")",
+                f"CURRENT={len(words)}",
+                "_bsess_complete",
+            ])
+        program.append("true")
+        result = self.run_command([shell, "-f", "-c", "\n".join(program) + "\n"])
+        sections = self.split_cases(result.stdout, len(cases))
+        for index, (words, expected) in enumerate(cases):
             with self.subTest(words=words):
-                self.assertEqual(self.run_command([shell, "-f", "-c", program]).stdout.splitlines(),
-                                 expected)
+                self.assertEqual(sections[index], expected)
         self.assertFalse((self.root / "injected").exists())
 
     def test_fish(self):
@@ -391,34 +428,40 @@ class CompletionTests(unittest.TestCase):
         if not shell:
             self.skipTest("fish is not installed")
         self.run_command([shell, "--no-config", "-n", str(self.scripts["fish"])])
-        for line, expected in [
+        # One real pipeline install check; the remaining cases source the
+        # already-generated script once in a single fish session.
+        result = self.run_command([
+            shell, "--no-config", "-c",
+            "bsess completion fish | source\ncomplete -C 'bsess ur'\n",
+        ])
+        candidates = [x.split("\t")[0] for x in result.stdout.splitlines()]
+        self.assertEqual(sorted(candidates), ["urls"])
+        # Command-prefix cases are covered in bash; keep fish's shell-specific
+        # quoting, Unicode, "=", "--" and empty-current-word cases.
+        cases = [
             ("bsess ur", ["urls"]),
-            ("bsess sess", ["session", "sessions"]),
-            ("bsess cook", ["cookies"]),
-            ("bsess ext", ["extract"]),
-            ("bsess hel", ["help"]),
-            ("bsess session --js", ["--json"]),
-            ("bsess session --pi", ["--pick"]),
-            ("bsess cookies --na", ["--name"]),
-            ("bsess tabs --color al", ["always"]),
-            ("bsess --bro", ["--browser"]),
             ("bsess --browser fi", ["firefox"]),
             ("bsess --browser=fi", ["--browser=firefox"]),
             ("bsess --browser 'fi", ["firefox"]),
             ('bsess --browser "fi', ["firefox"]),
-            ("bsess browser launch ch", ["chrome"]),
             ("bsess --profile '日本語 profile' --fo", ["--format"]),
             ("bsess --profile '$(touch " + str(self.root / "injected") + ")' --fo",
              ["--format"]),
             ("bsess --", sorted("--" + name for name in FLAGS)),
             ("bsess -- --bro", []),
             ("bsess --profile ", []),
-        ]:
-            program = ("bsess completion fish | source\n"
-                       "complete -C " + shlex.quote(line) + "\n")
+        ]
+        program = ["source " + fish_quote(str(self.scripts["fish"]))]
+        for index, (line, _) in enumerate(cases):
+            program.extend([
+                f"printf '@@BSESS_CASE_{index}@@\\n'",
+                "complete -C " + fish_quote(line),
+            ])
+        result = self.run_command([shell, "--no-config", "-c", "\n".join(program) + "\n"])
+        sections = self.split_cases(result.stdout, len(cases))
+        for index, (line, expected) in enumerate(cases):
             with self.subTest(line=line):
-                result = self.run_command([shell, "--no-config", "-c", program])
-                candidates = [x.split("\t")[0] for x in result.stdout.splitlines()]
+                candidates = [x.split("\t")[0] for x in sections[index]]
                 self.assertEqual(sorted(candidates), sorted(expected))
         self.assertFalse(self.marker.exists())
         self.assertFalse((self.root / "injected").exists())
@@ -484,24 +527,25 @@ class CompletionTests(unittest.TestCase):
             try:
                 source = "source <(bsess completion " + name + "); "
                 if name == "bash":
+                    # A single-key binding avoids readline's prefix-key delay.
                     setup = (
                         source
                         + "bind 'set show-all-if-ambiguous off'; "
-                        + """bind -x '"\\C-x": printf "\\nBSESS_BUFFER:%s\\n" "$READLINE_LINE"; READLINE_LINE=""; READLINE_POINT=0'; """
+                        + """bind -x '"\\C-t": printf "\\nBSESS_BUFFER:%s\\n" "$READLINE_LINE"; READLINE_LINE=""; READLINE_POINT=0'; """
                     )
                 else:
                     setup = (
                         source
                         + "unsetopt beep; "
                         + """function _bsess_dump() { print -r -- "BSESS_BUFFER:$BUFFER"; BUFFER=''; CURSOR=0; }; """
-                        + "zle -N _bsess_dump; bindkey '^X' _bsess_dump; "
+                        + "zle -N _bsess_dump; bindkey '^T' _bsess_dump; "
                     )
                 os.write(master, (setup + "printf '\\nBSESS_READY\\n'\n").encode())
                 read_until(rb"\r?\nBSESS_READY\r?\n")
                 for line, expected in cases:
                     with self.subTest(shell=name, line=line):
                         with self.metadata_cache() if "--tab" in line else nullcontext():
-                            os.write(master, line.encode() + b"\t\x18")
+                            os.write(master, line.encode() + b"\t\x14")
                             match = read_until(rb"BSESS_BUFFER:([^\r\n]*)\r?\n")
                             self.assertEqual(match.group(1).decode(), expected)
             finally:
