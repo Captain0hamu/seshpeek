@@ -410,6 +410,24 @@ class Extended(unittest.TestCase):
         self.assertEqual(report["source"]["nss_status"], "key4-missing")
         self.assertEqual(report["passwords"][0]["validation"], "candidate-unverified")
 
+    def test_firefox_modern_encrypted_fields_keep_candidate(self):
+        profile = self.root / "ff-modern-nokey"
+        profile.mkdir()
+        (profile / "logins.json").write_text(json.dumps({"logins": [{
+            "hostname": "https://example.test", "username": "", "password": "",
+            "encryptedUsername": "c3ludGhldGljLXVzZXI=",
+            "encryptedPassword": "c3ludGhldGljLXBhc3N3b3Jk",
+            "usernameField": "user", "passwordField": "pass", "guid": "{2}"}]}))
+        report = json.loads(self.command("passwords", "https://example.test/", "-b", "firefox",
+                                         "--profile", str(profile), "--format", "json").stdout)
+        self.assertEqual(report["count"], 1)
+        self.assertEqual(report["source"]["nss_status"], "key4-missing")
+        record = report["passwords"][0]
+        self.assertEqual(record["decryption"], "key4-missing")
+        self.assertFalse(record["key_verified"])
+        self.assertIsNone(record["password"])
+        self.assertEqual(record["validation"], "candidate-unverified")
+
     def test_artifacts_patterns_jwt_score_symlink_and_diff(self):
         work = self.root / "work"
         work.mkdir()
