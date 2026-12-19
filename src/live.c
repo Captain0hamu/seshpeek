@@ -1246,9 +1246,14 @@ static bool skip_relaunch_dir(const char *name)
 {
     static const char *skip[] = {"Cache", "Code Cache", "GPUCache", "ShaderCache",
                                  "GrShaderCache", "Crashpad", "Service Worker", "CacheStorage",
-                                 "DawnCache", "GraphiteDawnCache", "blob_storage",
-                                 "DevToolsActivePort", "SingletonLock", "SingletonCookie",
-                                 "SingletonSocket"};
+                                 "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache",
+                                 "GPUPersistentCache", "GraphiteDawnCache", "Shared Dictionary",
+                                 "Storage", "Sync Data", "Segmentation Platform",
+                                 "shared_proto_db", "Extension Rules", "Extension Scripts",
+                                 "Extension State", "component_crx_cache", "extensions_crx_cache",
+                                 "OptimizationHints", "Safe Browsing", "AutofillStates",
+                                 "blob_storage", "DevToolsActivePort", "SingletonLock",
+                                 "SingletonCookie", "SingletonSocket"};
     for (size_t i = 0; i < sizeof skip / sizeof *skip; ++i)
         if (!strcmp(name, skip[i]))
             return true;
@@ -1935,8 +1940,10 @@ done:
         }
     }
     free(endpoint);
-    if (copy_root)
+    if (copy_root) {
         remove_tree(copy_root);
+        free(copy_root);
+    }
     free(root);
     free(source_profile);
     signals_end(&sig);
