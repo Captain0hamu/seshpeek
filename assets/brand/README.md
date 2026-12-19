@@ -8,4 +8,4 @@
 現行 CLI の起動 banner や TUI を追加するものではない。stdout / JSON / NDJSON、metadata、renderer は変更しない。
 README の code block は ANSI 色を描画しないため、色付きの表示には checked-in SVG を使う。
 
-本 repository の MIT license に従う。Third-party font の追加・install は不要。
+本 repository の MIT + NO CLAUDE License (MITNC-1.0) に従う。Third-party font の追加・install は不要。

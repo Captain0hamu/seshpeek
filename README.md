@@ -113,4 +113,4 @@ nix run github:Captain0hamu/seshpeek#seshui
 sh seshpeek-install.sh --prefix "$HOME/.local" --uninstall
 ```
 
-[MIT License](LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)

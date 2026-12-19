@@ -61,7 +61,7 @@ product 再定義、優先度 P0〜P3、milestone 0.6〜1.0、macOS Google Chrom
 | `PORTABILITY.ja.md`（local-only） | OS / ABI / 依存の現状 |
 | `DISTRIBUTION.ja.md`（local-only） | 配布 build / provenance 方針 |
 | `MIGRATION.ja.md`（local-only） | 正式名・旧名互換・環境変数・runtime |
-| `THIRD_PARTY.ja.md`（local-only） | 本体 MIT と依存 notices / source / relink 方針 |
+| `THIRD_PARTY.ja.md`（local-only） | 本体 MITNC-1.0 と依存 notices / source / relink 方針 |
 | `BENCHMARK.ja.md`（local-only） | 合成 fixture による性能計測手順 |
 
 ## 状態の読み方

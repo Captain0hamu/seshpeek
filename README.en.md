@@ -115,4 +115,4 @@ The development branch and latest published release may differ: check [Releases]
 sh seshpeek-install.sh --prefix "$HOME/.local" --uninstall
 ```
 
-[MIT License](LICENSE)
+[MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)
