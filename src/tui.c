@@ -423,12 +423,6 @@ static void select_record(tui_state *state)
         if (!record)
             return;
         const char *name = bs_str(record, "id");
-#ifdef __APPLE__
-        if (!strcmp(name, "chrome")) {
-            set_status(state, "Chrome is not implemented on Darwin; choose Firefox offline.");
-            return;
-        }
-#endif
         char *browser = strdup(name);
         if (!browser) {
             set_status(state, "Cannot allocate browser selection.");
