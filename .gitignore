@@ -7,8 +7,14 @@
 /.cache/
 
 # Local agent instructions and internal planning / validation records.
+# Track only the public-facing docs listed below; keep the rest local-only.
 /AGENTS.md
-/docs/
+/docs/*
+!/docs/README.ja.md
+!/docs/VALIDATION.ja.md
+!/docs/INSTALL.ja.md
+!/docs/DARWIN_EXPERIMENTAL.ja.md
+!/docs/CHROME_OFFLINE.ja.md
 
 # Local browser state and sensitive output: never commit these.
 /runtime/

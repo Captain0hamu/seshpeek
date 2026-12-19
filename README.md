@@ -95,7 +95,7 @@ nix run github:Captain0hamu/seshpeek -- --help
 nix run github:Captain0hamu/seshpeek#seshui
 ```
 
-ソース build・macOS・対応範囲は [Build](BUILDING.md)、詳細操作は `seshpeek --help`。
+ソース build・macOS・対応範囲は [Build](BUILDING.md)、installer の詳細は [docs/INSTALL.ja.md](docs/INSTALL.ja.md)、詳細操作は `seshpeek --help`。
 
 ## ✅ 検証状況
 
@@ -104,7 +104,7 @@ nix run github:Captain0hamu/seshpeek#seshui
 - 🌐 **差分検証** — 合成 Cookie を使った公開 HTTPS endpoint への `--verify` 差分 GET を確認済み（認証成立の証明ではない）。
 - ⏳ **未検証** — macOS native build / 実 macOS Chrome v10 / Keychain、実 KWallet5/6 daemon 経路、実資格情報による認証成立、Windows。macOS は Firefox offline / Chrome offline の実験的 source 対応で、managed live は未対応です。
 
-実測と未検証範囲の詳細は [docs/VALIDATION.ja.md](docs/VALIDATION.ja.md) を正とします。
+実測と未検証範囲の詳細は [docs/VALIDATION.ja.md](docs/VALIDATION.ja.md) を正とします。開発資料の入口は [docs/README.ja.md](docs/README.ja.md) です。
 公開最新版と開発 branch の機能は同一とは限りません。[Releases](https://github.com/Captain0hamu/seshpeek/releases) で版を確認してください。
 
 ## 🗑️ アンインストール

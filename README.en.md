@@ -97,7 +97,7 @@ nix run github:Captain0hamu/seshpeek -- --help
 nix run github:Captain0hamu/seshpeek#seshui
 ```
 
-See [Build](BUILDING.md) for dependencies, source builds, macOS, and platform coverage, and `seshpeek --help` for commands.
+See [Build](BUILDING.md) for dependencies, source builds, macOS, and platform coverage, [docs/INSTALL.ja.md](docs/INSTALL.ja.md) for installer details (Japanese), and `seshpeek --help` for commands.
 
 ## ✅ Validation status
 
@@ -106,7 +106,7 @@ See [Build](BUILDING.md) for dependencies, source builds, macOS, and platform co
 - 🌐 **Differential verification:** `--verify` differential GETs against a public HTTPS endpoint with a synthetic cookie were verified (not proof of authentication).
 - ⏳ **Unverified:** native macOS build, real macOS Chrome v10 / Keychain, real KWallet5/6 daemon path, authentication with real credentials, and Windows. macOS is experimental source support for offline Firefox / Chrome; managed live is unsupported.
 
-See [docs/VALIDATION.ja.md](docs/VALIDATION.ja.md) for the validation record and the exact boundary between verified and unverified behavior.
+See [docs/VALIDATION.ja.md](docs/VALIDATION.ja.md) for the validation record and the exact boundary between verified and unverified behavior, and [docs/README.ja.md](docs/README.ja.md) for the development docs index (Japanese).
 The development branch and latest published release may differ: check [Releases](https://github.com/Captain0hamu/seshpeek/releases).
 
 ## 🗑️ Uninstall

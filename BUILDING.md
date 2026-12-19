@@ -62,7 +62,7 @@ runtime の managed browser 検証は別 gate です。
   通った generation にだけ導入されます。Bootstrap は POSIX sh、Linux/GNU core tools、`flock`、`timeout`、
   GNU grep の byte-offset 出力、`sha256sum` / `shasum`、network mode では curl が必要で、
   `--path auto` はさらに `cp --attributes-only` / `dd iflag=...` を使います。
-  中断復旧・保持契約の詳細は `install.sh --help` とローカルの `docs/INSTALL.ja.md` を参照してください。
+  中断復旧・保持契約の詳細は `install.sh --help` と [docs/INSTALL.ja.md](docs/INSTALL.ja.md) を参照してください。
 - 検証・配布用の `tests/` / `tools/` と installer template は application repo に含めず、
   `verification.json` で固定した外部 verification checkout に置きます（テスト手順は [CONTRIBUTING](CONTRIBUTING.md)）。
 - macOS は配布 binary / installer / signing / notarization を未提供です。
@@ -85,8 +85,9 @@ export PATH="$HOME/.local/bin:$PATH"
 ```
 
 `BSESS_EXPERIMENTAL_DARWIN=ON` は実験的な offline 経路です。Darwin の managed live は未対応で、
-実 Google Chrome / 実 Keychain の native 検証も未実施です。上記 `cmake --install` の
-aliases / completions / data は macOS でも同じ規則で導入されます。
+実 Google Chrome / 実 Keychain の native 検証も未実施です。境界は [docs/DARWIN_EXPERIMENTAL.ja.md](docs/DARWIN_EXPERIMENTAL.ja.md)、
+Chrome offline の方式は [docs/CHROME_OFFLINE.ja.md](docs/CHROME_OFFLINE.ja.md) を参照してください。
+上記 `cmake --install` の aliases / completions / data は macOS でも同じ規則で導入されます。
 
 ## Nix
 
@@ -99,7 +100,7 @@ nix build .#portable
 Nix package は CMake install rules を使い、installer の lifecycle / PATH block は使いません。
 テストは [CONTRIBUTING](CONTRIBUTING.md)、配布 build / export と installer 生成は
 `verification.json` で固定した外部 verification checkout の `tools/` を使います
-（手順の詳細はローカルの `docs/INSTALL.ja.md` を参照してください）。
+（手順の詳細は [docs/INSTALL.ja.md](docs/INSTALL.ja.md) を参照してください）。
 
 ## 対応範囲
 
