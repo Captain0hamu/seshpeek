@@ -378,7 +378,7 @@ static bool nss_decrypt_login(nss_session *session, const char *base64, unsigned
     unsigned char *buffer = malloc(output.len + 1);
     if (!buffer) {
         if (session->api.free_item)
-            session->api.free_item(&output, 1);
+            session->api.free_item(&output, 0);
         bs_fail(e, BS_IO, "Out of memory");
         return false;
     }
@@ -387,7 +387,7 @@ static bool nss_decrypt_login(nss_session *session, const char *base64, unsigned
     *plain_size = output.len;
     *plain = buffer;
     if (session->api.free_item)
-        session->api.free_item(&output, 1);
+        session->api.free_item(&output, 0);
     return true;
 }
 
@@ -871,6 +871,56 @@ static bool firefox_login_matches(const json_t *login, const char *host, const c
     return matches;
 }
 
+static bool apply_decrypted_username(json_t *record, const unsigned char *plain,
+                                     size_t plain_size)
+{
+    json_error_t je;
+    json_t *decoded = json_loadb((const char *)plain, plain_size, JSON_REJECT_DUPLICATES, &je);
+    if (decoded && json_is_object(decoded)) {
+        json_t *user = json_object_get(decoded, "username");
+        bool applied = json_is_string(user);
+        if (applied)
+            json_object_set_new(record, "username", json_string(json_string_value(user)));
+        json_decref(decoded);
+        return applied;
+    }
+    json_decref(decoded);
+    const char *encoding = "utf-8";
+    json_t *value = string_or_null(plain, plain_size, &encoding);
+    if (!value)
+        return false;
+    json_object_set_new(record, "username", value);
+    return true;
+}
+
+static bool apply_decrypted_password(json_t *record, const unsigned char *plain,
+                                     size_t plain_size)
+{
+    json_error_t je;
+    json_t *decoded = json_loadb((const char *)plain, plain_size, JSON_REJECT_DUPLICATES, &je);
+    if (decoded && json_is_object(decoded)) {
+        json_t *user = json_object_get(decoded, "username");
+        json_t *password = json_object_get(decoded, "password");
+        if (json_is_string(user))
+            json_object_set_new(record, "username", json_string(json_string_value(user)));
+        bool applied = json_is_string(password);
+        if (applied) {
+            json_object_set_new(record, "password", json_string(json_string_value(password)));
+            json_object_set_new(record, "password_encoding", json_string("utf-8"));
+        }
+        json_decref(decoded);
+        return applied;
+    }
+    json_decref(decoded);
+    const char *encoding = "utf-8";
+    json_t *value = string_or_null(plain, plain_size, &encoding);
+    if (!value)
+        return false;
+    json_object_set_new(record, "password", value);
+    json_object_set_new(record, "password_encoding", json_string(encoding));
+    return true;
+}
+
 static json_t *firefox_passwords(const char *profile, const bs_options *o, const char *url,
                                  json_t **source, bs_error *e)
 {
@@ -941,54 +991,62 @@ static json_t *firefox_passwords(const char *profile, const bs_options *o, const
             continue;
         json_object_set_new(record, "password", json_null());
         json_object_set_new(record, "password_encoding", json_null());
-        const char *encrypted = json_string_value(json_object_get(login, "encrypted"));
-        if (encrypted && *encrypted) {
+        const char *encrypted_password =
+            json_string_value(json_object_get(login, "encryptedPassword"));
+        if (!encrypted_password || !*encrypted_password)
+            encrypted_password = json_string_value(json_object_get(login, "encrypted"));
+        const char *encrypted_username =
+            json_string_value(json_object_get(login, "encryptedUsername"));
+        bool has_password = encrypted_password && *encrypted_password;
+        bool has_username = encrypted_username && *encrypted_username;
+        if (has_password || has_username) {
             if (!nss_ready) {
                 json_object_set_new(record, "decryption", json_string(session.auth_status
                                                                            ? session.auth_status
                                                                            : "unavailable"));
                 json_object_set_new(record, "key_verified", json_false());
-                if (json_object_get(login, "password") &&
-                    json_is_string(json_object_get(login, "password"))) {
-                    json_object_set(record, "password", json_object_get(login, "password"));
+                json_t *plain_password = json_object_get(login, "password");
+                if (json_is_string(plain_password) && *json_string_value(plain_password)) {
+                    json_object_set(record, "password", plain_password);
                     json_object_set_new(record, "password_encoding", json_string("utf-8"));
                     json_object_set_new(record, "decryption", json_string("plaintext-field"));
                 }
             } else {
-                unsigned char *plain = NULL;
-                size_t plain_size = 0;
-                bs_error decrypt_error = {0};
-                if (nss_decrypt_login(&session, encrypted, &plain, &plain_size, &decrypt_error)) {
-                    json_error_t je;
-                    json_t *decoded = json_loadb((const char *)plain, plain_size,
-                                                  JSON_REJECT_DUPLICATES, &je);
-                    if (decoded && json_is_object(decoded)) {
-                        json_t *user = json_object_get(decoded, "username");
-                        json_t *password = json_object_get(decoded, "password");
-                        if (username && *username)
-                            json_object_set_new(record, "username", json_string(username));
-                        if (json_is_string(user))
-                            json_object_set_new(record, "username",
-                                                json_string(json_string_value(user)));
-                        if (json_is_string(password)) {
-                            json_object_set_new(record, "password",
-                                                json_string(json_string_value(password)));
-                            json_object_set_new(record, "password_encoding",
-                                                json_string("utf-8"));
-                        }
-                        json_decref(decoded);
-                    } else {
-                        json_decref(decoded);
-                        const char *encoding = "utf-8";
-                        json_t *value = string_or_null(plain, plain_size, &encoding);
-                        json_object_set_new(record, "password", value ? value : json_null());
-                        json_object_set_new(record, "password_encoding", json_string(encoding));
+                bool sdr_success = false, password_decoded = false;
+                if (has_username) {
+                    unsigned char *plain = NULL;
+                    size_t plain_size = 0;
+                    bs_error decrypt_error = {0};
+                    if (nss_decrypt_login(&session, encrypted_username, &plain, &plain_size,
+                                          &decrypt_error)) {
+                        sdr_success = true;
+                        (void)apply_decrypted_username(record, plain, plain_size);
                     }
-                    OPENSSL_cleanse(plain, plain_size);
-                    free(plain);
+                    if (plain) {
+                        OPENSSL_cleanse(plain, plain_size);
+                        free(plain);
+                    }
+                }
+                if (has_password) {
+                    unsigned char *plain = NULL;
+                    size_t plain_size = 0;
+                    bs_error decrypt_error = {0};
+                    if (nss_decrypt_login(&session, encrypted_password, &plain, &plain_size,
+                                          &decrypt_error)) {
+                        sdr_success = true;
+                        password_decoded = apply_decrypted_password(record, plain, plain_size);
+                    }
+                    if (plain) {
+                        OPENSSL_cleanse(plain, plain_size);
+                        free(plain);
+                    }
+                }
+                if (sdr_success) {
                     json_object_set_new(record, "decryption", json_string("nss-sdr-decrypted"));
                     json_object_set_new(record, "key_verified", json_true());
-                    json_object_set_new(record, "validation", json_string("decrypted-candidate"));
+                    if (password_decoded)
+                        json_object_set_new(record, "validation",
+                                            json_string("decrypted-candidate"));
                 } else {
                     json_object_set_new(record, "decryption", json_string("nss-sdr-failed"));
                     json_object_set_new(record, "key_verified", json_false());
