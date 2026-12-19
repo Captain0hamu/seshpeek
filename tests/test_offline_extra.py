@@ -16,8 +16,8 @@ import unittest
 from source_context import source_root
 
 
-ROOT = source_root(required=("include/bsess.h", "src/offline.c", "src/util.c",
-                            "src/cookie.c", "src/cookie_json.c",
+ROOT = source_root(required=("include/bsess.h", "src/offline.c", "src/offline_sessionstore.c",
+                            "src/util.c", "src/cookie.c", "src/cookie_json.c",
                             "src/platform_posix.c", "src/platform_linux.c"))
 DRIVER = r"""
 #include "bsess.h"
@@ -66,7 +66,8 @@ class OfflineTests(unittest.TestCase):
         subprocess.run([os.environ.get("CC", "cc"), "-D_GNU_SOURCE", "-std=c17",
                         "-Wall", "-Wextra", "-Wpedantic", "-Wconversion", *extra,
                         "-I" + str(ROOT / "include"), str(source),
-                        str(ROOT / "src/offline.c"), str(ROOT / "src/util.c"),
+                        str(ROOT / "src/offline.c"), str(ROOT / "src/offline_sessionstore.c"),
+                        str(ROOT / "src/util.c"),
                         str(ROOT / "src/cookie.c"), str(ROOT / "src/cookie_json.c"),
                         str(ROOT / "src/platform_posix.c"), str(ROOT / "src/platform_linux.c"),
                         "-o", str(cls.driver), *flags], check=True)
