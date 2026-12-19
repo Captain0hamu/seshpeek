@@ -22,7 +22,7 @@ class VerifySource(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="verify-source-fixture-")
         self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name)
+        self.root = Path(temporary.name).resolve()
         self.source = self.root / "source"
         self.verification = self.root / "verification"
         for root in (self.source, self.verification):
