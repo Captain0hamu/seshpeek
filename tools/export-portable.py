@@ -394,10 +394,13 @@ def main():
     (relink / executable).unlink()
     hashes = []
     for file in sorted(output.rglob('*')):
-        if file.is_file() and not file.is_symlink():
+        if file.is_file() and not file.is_symlink() and '__pycache__' not in file.parts:
             with file.open('rb') as stream:
                 digest = hashlib.file_digest(stream, 'sha256').hexdigest()
             hashes.append(digest + '  ' + str(file.relative_to(output)))
+    for cache in sorted(output.rglob('__pycache__'), reverse=True):
+        if cache.is_dir():
+            shutil.rmtree(cache)
     (output / 'SHA256SUMS').write_text('\n'.join(hashes) + '\n')
     if args.archive:
         archive = output.with_name(output.name + '.tar.gz')
