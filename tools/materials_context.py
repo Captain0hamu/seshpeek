@@ -45,9 +45,12 @@ def validate_provenance(materials):
                 or record['revision'] != attrs.get(name + 'Revision')
                 or record['tree_sha256'] != tree_hash(root)):
             raise ValueError('Invalid source provenance: ' + name)
-    for name in ('cmake/capture_link.py', 'cmake/verify_relink.sh', 'tests/test_cli.py', 'flake.nix'):
+    for name in ('cmake/capture_link.py', 'cmake/verify_relink.sh', 'flake.nix'):
         if not (materials / 'source/verification' / name).is_file():
             raise ValueError('Missing verification material: ' + name)
+    for name in ('tests/test_cli.py', 'tests/register_tests.cmake'):
+        if not (materials / 'source/application' / name).is_file():
+            raise ValueError('Missing application material: ' + name)
     locks = [json.loads((materials / 'source' / name / 'flake.lock').read_text())
              for name in ('application', 'verification')]
     pins = [lock['nodes']['nixpkgs']['locked'] for lock in locks]

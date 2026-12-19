@@ -155,10 +155,13 @@ class AuditTests(unittest.TestCase):
         root = AUDIT.parent.parent
         workflows = sorted((root / ".github/workflows").glob('*.yml'))
         self.assertTrue(workflows, 'Verification workflows must exist')
+        source = Path(os.environ["SESHPEEK_SOURCE_DIR"]).resolve()
         for workflow in workflows:
             text = workflow.read_text()
-            for name in re.findall(r"(?:tools|tests)/[A-Za-z0-9_.-]+\.(?:py|sh)", text):
-                self.assertTrue((root / name).is_file(), name)
+            for prefix, name in re.findall(
+                    r"(?:(source|verification)/)?((?:tools|tests)/[A-Za-z0-9_.-]+\.(?:py|sh))", text):
+                base = source if prefix == "source" else root
+                self.assertTrue((base / name).is_file(), f"{prefix or 'verification'}/{name}")
             for action in re.findall(r"uses: ([^\s]+)", text):
                 if action.startswith("./"):
                     self.assertTrue((root / action[2:]).is_file(), action)

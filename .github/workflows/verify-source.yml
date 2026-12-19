@@ -307,7 +307,7 @@ jobs:
           cat "$RUNNER_TEMP/portable-elf.txt"
           grep -q 'Advanced Micro Devices X86-64' "$RUNNER_TEMP/portable-elf.txt"
           if grep -E 'INTERP|\(NEEDED\)|\(RUNPATH\)|\(RPATH\)' "$RUNNER_TEMP/portable-elf.txt"; then exit 1; fi
-          python3 verification/tests/test_cli.py "$binary"
+          python3 source/tests/test_cli.py "$binary"
           extra=()
           if [ "${{ inputs.prepare_release }}" != "true" ]; then extra+=(--skip-nixpkgs-source); fi
           nix develop ./verification#tests --override-input application "git+file://$PWD/source?rev=$SOURCE_SHA" --no-write-lock-file -c \

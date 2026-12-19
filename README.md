@@ -21,7 +21,11 @@
 両 working tree の未 commit 編集を許可します。指定 checkout を fetch / checkout せず、
 アプリの `build-dev/{host,nix}/{normal,sanitize}` を使用します。
 `./dev demo -- --binary PATH --run` は合成データの TUI を起動します。
-テストの追加先は `tests/`、登録の正は `cmake/register_tests.cmake` です。
+通常の functional / runtime tests は application repo の `tests/` に置き、
+application 側 `tests/register_tests.cmake` で登録します。検証側の `tests/` は
+release / installer / smoke / 検証ツールの tests とし、`cmake/register_tests.cmake` で登録します。
+検証側 `cmake/register_tests.cmake` は共通 helper を定義した後、application 側の
+`tests/register_tests.cmake` を include します（古い source に無い場合は検証側 test のみ登録）。
 bootstrap / local runner の合成 guard は `python3 tests/test_develop.py` で実行できます
 （アプリ root は `SESHPEEK_SOURCE_DIR` で指定）。ネットワーク・実 browser は不要です。
 

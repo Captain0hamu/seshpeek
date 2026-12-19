@@ -92,7 +92,7 @@ def main():
         resolved = run(bash, "--noprofile", "-ic", "command -v seshpeek").strip()
         assert resolved == str(prefix / "bin" / name)
         run(prefix / "bin" / name, "--help")
-        run("python3", ROOT / "tests" / "test_cli.py", prefix / "bin" / name)
+        run("python3", application / "tests" / "test_cli.py", prefix / "bin" / name)
         fixture = root / "fixture"
         stem = f"{name}-{args.upgrade_version}-linux-x86_64"
         shutil.copyfile(binary, fixture / stem)
@@ -107,7 +107,7 @@ def main():
         check_version(args.upgrade_version)
         install("--rollback")
         check_version(version)
-        run("python3", ROOT / "tests" / "test_cli.py", prefix / "bin" / name)
+        run("python3", application / "tests" / "test_cli.py", prefix / "bin" / name)
         stable_lock = prefix / "share" / f".{name}-installer.lock"
         lock_identity = (stable_lock.stat().st_dev, stable_lock.stat().st_ino)
         install("--uninstall")

@@ -1,5 +1,6 @@
-# Application files always come from the configuring source checkout; fixtures
-# and harnesses always come from this external verification checkout.
+# Application files and functional/runtime tests always come from the
+# configuring source checkout; verification-only harnesses, release tools and
+# smoke tests come from this external verification checkout.
 set(_bs_source "${CMAKE_SOURCE_DIR}")
 set(_bs_verification "${BSESS_VERIFICATION_DIR}")
 
@@ -16,85 +17,10 @@ set(_bs_session_platform_sources "")
 foreach(source IN LISTS BSESS_PLATFORM_SOURCES)
   list(APPEND _bs_session_platform_sources "${_bs_source}/${source}")
 endforeach()
-add_executable(test-session-model "${_bs_verification}/tests/test_session_model.c"
-  "${_bs_source}/src/session.c" "${_bs_source}/src/session_json.c"
-  "${_bs_source}/src/cookie.c" "${_bs_source}/src/cookie_json.c"
-  "${_bs_source}/src/util.c" ${_bs_session_platform_sources})
-bs_verification_harness(test-session-model)
-target_include_directories(test-session-model PRIVATE "${CMAKE_BINARY_DIR}/generated")
-target_compile_definitions(test-session-model PRIVATE ${BSESS_PLATFORM_DEFINE})
-target_compile_options(test-session-model PRIVATE -UNDEBUG)
-target_link_libraries(test-session-model PRIVATE PkgConfig::DEPS)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_compile_definitions(test-session-model PRIVATE BS_SESSION_WRAP_ALLOCATIONS)
-  target_link_options(test-session-model PRIVATE
-    -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup)
-endif()
-add_test(NAME session-model COMMAND test-session-model)
-
-add_executable(test-cookie-model "${_bs_verification}/tests/test_cookie_model.c"
-  "${_bs_source}/src/cookie.c" "${_bs_source}/src/cookie_json.c"
-  "${_bs_source}/src/session.c" "${_bs_source}/src/session_json.c"
-  "${_bs_source}/src/util.c" ${_bs_session_platform_sources})
-bs_verification_harness(test-cookie-model)
-target_include_directories(test-cookie-model PRIVATE "${CMAKE_BINARY_DIR}/generated")
-target_compile_definitions(test-cookie-model PRIVATE ${BSESS_PLATFORM_DEFINE})
-target_compile_options(test-cookie-model PRIVATE -UNDEBUG)
-target_link_libraries(test-cookie-model PRIVATE PkgConfig::DEPS)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_compile_definitions(test-cookie-model PRIVATE BS_COOKIE_WRAP_ALLOCATIONS)
-  target_link_options(test-cookie-model PRIVATE
-    -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=strdup)
-endif()
-add_test(NAME cookie-model COMMAND test-cookie-model)
-
-add_executable(test-tab-model "${_bs_verification}/tests/test_tab_model.c"
-  "${_bs_source}/src/tab.c" "${_bs_source}/src/tab_json.c" "${_bs_source}/src/ux.c"
-  "${_bs_source}/src/util.c" ${_bs_session_platform_sources})
-bs_verification_harness(test-tab-model)
-target_compile_definitions(test-tab-model PRIVATE ${BSESS_PLATFORM_DEFINE})
-target_compile_options(test-tab-model PRIVATE -UNDEBUG)
-target_link_libraries(test-tab-model PRIVATE PkgConfig::DEPS)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_compile_definitions(test-tab-model PRIVATE BS_TAB_WRAP_ALLOCATIONS)
-  target_link_options(test-tab-model PRIVATE -Wl,--wrap=calloc)
-endif()
-add_test(NAME tab-model COMMAND test-tab-model)
-
-add_executable(test-tui-input "${_bs_verification}/tests/test_tui_input.c" "${_bs_source}/src/tui_input.c")
-bs_verification_harness(test-tui-input)
-target_compile_options(test-tui-input PRIVATE -UNDEBUG)
-add_test(NAME tui-input COMMAND test-tui-input)
-add_executable(test-tui-render "${_bs_verification}/tests/test_tui_render.c" "${_bs_source}/src/tui_render.c")
-bs_verification_harness(test-tui-render)
-target_compile_options(test-tui-render PRIVATE -UNDEBUG)
-target_link_libraries(test-tui-render PRIVATE PkgConfig::DEPS)
-add_test(NAME tui-render COMMAND test-tui-render)
-add_executable(test-tui-job "${_bs_verification}/tests/test_tui_job.c" "${_bs_source}/src/tui_job.c")
-bs_verification_harness(test-tui-job)
-target_compile_definitions(test-tui-job PRIVATE ${BSESS_PLATFORM_DEFINE})
-target_compile_options(test-tui-job PRIVATE -UNDEBUG)
-target_link_libraries(test-tui-job PRIVATE PkgConfig::DEPS)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_compile_definitions(test-tui-job PRIVATE BS_TUI_JOB_WRAP)
-  target_link_options(test-tui-job PRIVATE
-    -Wl,--wrap=pipe,--wrap=fcntl,--wrap=fork,--wrap=realloc,--wrap=read,--wrap=__read_chk,--wrap=waitpid,--wrap=kill,--wrap=OPENSSL_cleanse)
-endif()
-add_test(NAME tui-job COMMAND test-tui-job)
-set_tests_properties(tui-job PROPERTIES TIMEOUT 30)
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  set(_bs_platform_sources "")
-  foreach(source IN LISTS BSESS_PLATFORM_SOURCES)
-    list(APPEND _bs_platform_sources "${_bs_source}/${source}")
-  endforeach()
-  add_executable(test-process "${_bs_verification}/tests/test_process.c"
-    "${_bs_source}/src/process_linux.c" ${_bs_platform_sources} "${_bs_source}/src/util.c")
-  bs_verification_harness(test-process)
-  target_compile_definitions(test-process PRIVATE _GNU_SOURCE)
-  target_link_libraries(test-process PRIVATE PkgConfig::DEPS)
-  add_test(NAME process-adapter COMMAND test-process)
-  set_tests_properties(process-adapter PROPERTIES TIMEOUT 15)
-endif()
+set(_bs_platform_sources "")
+foreach(source IN LISTS BSESS_PLATFORM_SOURCES)
+  list(APPEND _bs_platform_sources "${_bs_source}/${source}")
+endforeach()
 if(DEFINED ENV{BSESS_TEST_PYTHON})
   set(Python3_EXECUTABLE "$ENV{BSESS_TEST_PYTHON}" CACHE FILEPATH "Nix test Python" FORCE)
 endif()
@@ -102,34 +28,24 @@ find_package(Python3 COMPONENTS Interpreter REQUIRED)
 function(bs_verification_python name script)
   add_test(NAME ${name} COMMAND "${Python3_EXECUTABLE}" "${_bs_verification}/tests/${script}" ${ARGN})
 endfunction()
+function(bs_source_python name script)
+  add_test(NAME ${name} COMMAND "${Python3_EXECUTABLE}" "${_bs_source}/tests/${script}" ${ARGN})
+endfunction()
+
+# Functional/runtime tests live in the application checkout. Older application
+# sources may not have tests/register_tests.cmake; keep their smoke tests below.
+if(EXISTS "${_bs_source}/tests/register_tests.cmake")
+  include("${_bs_source}/tests/register_tests.cmake")
+elseif(EXISTS "${_bs_source}/tests/test_cli.py")
+  message(WARNING "Application tests/register_tests.cmake is missing; runtime tests are not registered")
+endif()
+
 bs_verification_python(completion-build test_completion_build.py)
 bs_verification_python(capture-link test_capture_link.py)
-bs_verification_python(session-json test_session_model.py $<TARGET_FILE:test-session-model>)
-bs_verification_python(tui test_tui.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-set_tests_properties(tui PROPERTIES TIMEOUT 90)
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   add_subdirectory("${_bs_verification}/cmake/darwin-keychain-fixture"
     "${CMAKE_BINARY_DIR}/darwin-keychain-fixture")
-  add_executable(test-darwin-metadata "${_bs_verification}/tests/test_darwin_metadata.c"
-    "${_bs_source}/src/platform_darwin_metadata.c")
-  add_executable(test-unavailable "${_bs_verification}/tests/test_unavailable.c"
-    "${_bs_source}/src/live_unavailable.c")
-  foreach(harness test-darwin-metadata test-unavailable)
-    target_include_directories(${harness} PRIVATE "${_bs_source}/include")
-    target_compile_definitions(${harness} PRIVATE _DARWIN_C_SOURCE)
-    target_compile_options(${harness} PRIVATE -Wall -Wextra -Wpedantic -UNDEBUG)
-    target_link_libraries(${harness} PRIVATE PkgConfig::DEPS)
-    if(BSESS_SANITIZE)
-      target_compile_options(${harness} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer -g)
-      target_link_options(${harness} PRIVATE -fsanitize=address,undefined)
-    endif()
-  endforeach()
-  add_test(NAME darwin-metadata COMMAND test-darwin-metadata)
-  add_test(NAME unavailable-capabilities COMMAND test-unavailable)
-  bs_verification_python(darwin-offline test_darwin_offline.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_verification_python(darwin-chrome-profiles test_darwin_chrome_profiles.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
 else()
-  bs_verification_python(branding test_branding.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
   foreach(shard RANGE 0 3)
     bs_verification_python(installer-${shard} test_installer.py)
     set_tests_properties(installer-${shard} PROPERTIES TIMEOUT 600 LABELS "host-tool")
@@ -138,25 +54,12 @@ else()
   endforeach()
   bs_verification_python(release test_release.py)
   bs_verification_python(source-audit test_audit.py)
-  bs_verification_python(platform-runtime test_platform.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_verification_python(integration test_cli.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_verification_python(ux test_ux.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_verification_python(completion test_completion.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_verification_python(offline-extra test_offline_extra.py)
-  bs_verification_python(live-protocol test_live_protocol.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_verification_python(chrome-offline test_chrome_offline.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_verification_python(chrome-profiles test_chrome_profiles.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_verification_python(extended-features test_extended_features.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
   bs_verification_python(developer-entrypoint test_develop.py)
   bs_verification_python(demo-fixtures test_demo.py)
   bs_verification_python(real-check-guards test_real_firefox_check.py)
   set_tests_properties(release source-audit completion-build capture-link
     developer-entrypoint demo-fixtures real-check-guards
     PROPERTIES LABELS "host-tool")
-  if(BSESS_SANITIZE)
-    set_property(TEST offline-extra APPEND PROPERTY ENVIRONMENT
-      "BSESS_TEST_CFLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer")
-  endif()
 endif()
 
 # Append rather than replace per-test environment (notably sanitizer flags).

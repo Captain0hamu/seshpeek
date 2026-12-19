@@ -128,10 +128,16 @@ class ReleaseTests(unittest.TestCase):
 
     def split_materials(self):
         verification = self.materials / 'source/verification'
-        for name in ('cmake/capture_link.py', 'cmake/verify_relink.sh', 'tests/test_cli.py', 'flake.nix'):
+        for name in ('cmake/capture_link.py', 'cmake/verify_relink.sh',
+                     'tests/test_release.py', 'flake.nix'):
             path = verification / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('# Synthetic verification fixture\n')
+        application = self.materials / 'source/application'
+        for name in ('tests/test_cli.py', 'tests/register_tests.cmake'):
+            path = application / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('# Synthetic application test fixture\n')
         attrs = {'src': '/nix/store/fixture-application', 'verificationSource': '/nix/store/fixture-verification'}
         attrs.update(applicationRevision='a' * 40, verificationRevision='a' * 40)
         for name in ('application', 'verification'):
@@ -163,9 +169,25 @@ class ReleaseTests(unittest.TestCase):
 
     def test_split_source_tree_tampering_rejected_after_manifest_refresh(self):
         self.split_materials()
-        (self.materials / 'source/verification/tests/test_cli.py').write_text('# Changed\n')
+        (self.materials / 'source/verification/tests/test_release.py').write_text('# Changed\n')
         self.refresh_hashes()
         self.assertIn('provenance', self.package_split(ok=False).stderr)
+
+    def test_split_source_application_tests_tampering_rejected(self):
+        self.split_materials()
+        (self.materials / 'source/application/tests/test_cli.py').write_text('# Changed\n')
+        self.refresh_hashes()
+        self.assertIn('provenance', self.package_split(ok=False).stderr)
+
+    def test_missing_application_test_material_rejected(self):
+        self.split_materials()
+        (self.materials / 'source/application/tests/test_cli.py').unlink()
+        provenance = self.materials / 'build/provenance.json'
+        value = json.loads(provenance.read_text())
+        value['application']['tree_sha256'] = tree_hash(self.materials / 'source/application')
+        provenance.write_text(json.dumps(value))
+        self.refresh_hashes()
+        self.assertIn('Missing application material', self.package_split(ok=False).stderr)
 
     def test_split_source_rebuild_must_use_both_roots(self):
         self.split_materials()
