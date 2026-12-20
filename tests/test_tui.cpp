@@ -43,6 +43,12 @@ public:
         slave = process.slave_fd();
         if (slave < 0)
             throw Failure(__FILE__, __LINE__, "PTY slave fd missing after spawn");
+        if (::fcntl(process.master_fd_for_diag(), F_GETFL) < 0 ||
+            ::fcntl(slave, F_GETFL) < 0)
+            throw Failure(__FILE__, __LINE__,
+                          "PTY fds invalid after spawn master=" +
+                              std::to_string(process.master_fd_for_diag()) +
+                              " slave=" + std::to_string(slave));
         saved = terminal_attributes(slave);
         resize(rows, columns, false);
     }
