@@ -1645,7 +1645,6 @@ public:
     pid_t pid() const { return pid_; }
     int master_fd() const { return master_; }
     int slave_fd() const { return slave_; }
-    int master_fd_for_diag() const { return master_; }
     const std::string& slave_path() const { return slave_path_; }
 
     void resize(int rows, int cols, bool notify = true) {

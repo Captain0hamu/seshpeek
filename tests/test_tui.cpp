@@ -30,6 +30,8 @@ public:
     PtyProcess process;
     int slave = -1;
     termios saved {};
+    // Keep our own slave fd so the parent can verify restoration independently.
+    int verify_slave = -1;
     std::string raw;
     size_t total = 0;
     bool eof = false;
@@ -43,20 +45,28 @@ public:
         slave = process.slave_fd();
         if (slave < 0)
             throw Failure(__FILE__, __LINE__, "PTY slave fd missing after spawn");
-        if (::fcntl(process.master_fd_for_diag(), F_GETFL) < 0 ||
+        if (::fcntl(process.master_fd(), F_GETFL) < 0 ||
             ::fcntl(slave, F_GETFL) < 0)
-            throw Failure(__FILE__, __LINE__,
-                          "PTY fds invalid after spawn master=" +
-                              std::to_string(process.master_fd_for_diag()) +
-                              " slave=" + std::to_string(slave));
-        saved = terminal_attributes(slave);
+            throw Failure(__FILE__, __LINE__, "PTY fds invalid after spawn");
+        verify_slave = ::open(process.slave_path().c_str(), O_RDWR | O_NOCTTY);
+        if (verify_slave < 0)
+            throw Failure(__FILE__, __LINE__, "cannot reopen PTY slave");
+        saved = terminal_attributes(verify_slave);
         resize(rows, columns, false);
     }
 
-    ~Terminal() { close(); }
+    ~Terminal() {
+        close();
+        if (verify_slave >= 0) { ::close(verify_slave); verify_slave = -1; }
+    }
 
     void resize(int rows, int columns, bool notify = true) {
-        process.resize(rows, columns, notify);
+        struct winsize size {};
+        size.ws_row = static_cast<unsigned short>(rows);
+        size.ws_col = static_cast<unsigned short>(columns);
+        if (verify_slave >= 0)
+            ::ioctl(verify_slave, TIOCSWINSZ, &size);
+        if (notify) process.send_signal(SIGWINCH);
     }
 
     void read(double timeout) {
@@ -171,7 +181,7 @@ public:
             write(fragment);
             split_trace.writes_ms.push_back(static_cast<double>(monotonic_ms() - started));
             int pending = 0;
-            ::ioctl(slave, FIONREAD, &pending);
+            ::ioctl(verify_slave, FIONREAD, &pending);
             split_trace.pending_bytes.push_back(pending);
         };
         write_fragment("\x1b");
@@ -195,7 +205,7 @@ public:
         if (process.exit_code() != code)
             throw Failure(__FILE__, __LINE__,
                           "Unexpected TUI exit status: " + std::to_string(process.exit_code()));
-        termios restored = terminal_attributes(slave);
+        termios restored = terminal_attributes(verify_slave);
         if (!termios_equal(restored, saved))
             throw Failure(__FILE__, __LINE__,
                           "TUI did not restore the original terminal attributes");
