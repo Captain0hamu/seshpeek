@@ -35,8 +35,6 @@ public:
     PtyProcess process;
     int slave = -1;
     termios saved {};
-    // Keep our own slave fd so the parent can verify restoration independently.
-    int verify_slave = -1;
     std::string raw;
     size_t total = 0;
     bool eof = false;
@@ -197,7 +195,7 @@ public:
             write(fragment);
             split_trace.writes_ms.push_back(static_cast<double>(monotonic_ms() - started));
             int pending = 0;
-            ::ioctl(verify_slave, FIONREAD, &pending);
+            ::ioctl(slave, FIONREAD, &pending);
             split_trace.pending_bytes.push_back(pending);
         };
         write_fragment("\x1b");
@@ -221,28 +219,11 @@ public:
         if (process.exit_code() != code)
             throw Failure(__FILE__, __LINE__,
                           "Unexpected TUI exit status: " + std::to_string(process.exit_code()));
-        int master_fd = process.master_fd();
-        int process_slave = process.slave_fd();
-        int v_fcntl = ::fcntl(verify_slave, F_GETFL);
-        int v_errno = errno;
-        int m_fcntl = ::fcntl(master_fd, F_GETFL);
-        int m_errno = errno;
-        int s_fcntl = ::fcntl(process_slave, F_GETFL);
-        int s_errno = errno;
-        if (v_fcntl < 0)
-            throw Failure(__FILE__, __LINE__,
-                          "finish fds master=" + std::to_string(master_fd) +
-                              "/" + std::to_string(m_fcntl) + "/" + std::to_string(m_errno) +
-                              " process_slave=" + std::to_string(process_slave) +
-                              "/" + std::to_string(s_fcntl) + "/" + std::to_string(s_errno) +
-                              " verify_slave=" + std::to_string(verify_slave) +
-                              "/" + std::to_string(v_fcntl) + "/" + std::to_string(v_errno));
-        termios restored;
-        try {
-            restored = terminal_attributes(verify_slave);
-        } catch (const Failure& e) {
-            throw Failure(__FILE__, __LINE__, std::string("finish: ") + e.what());
-        }
+        int attributes_fd = ::open(process.slave_path().c_str(), O_RDWR | O_NOCTTY);
+        if (attributes_fd < 0)
+            throw Failure(__FILE__, __LINE__, "cannot reopen PTY slave at finish");
+        termios restored = terminal_attributes(attributes_fd);
+        ::close(attributes_fd);
         if (!termios_equal(restored, saved))
             throw Failure(__FILE__, __LINE__,
                           "TUI did not restore the original terminal attributes");
