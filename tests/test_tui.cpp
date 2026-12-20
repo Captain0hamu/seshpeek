@@ -15,6 +15,11 @@ const std::regex kSgr("\x1b\\[[0-9;]*m");
 termios terminal_attributes(int descriptor) {
     int pending = 0;
     ::ioctl(descriptor, FIONREAD, &pending);
+    if (::fcntl(descriptor, F_GETFL) < 0)
+        throw Failure(__FILE__, __LINE__,
+                      "terminal fd invalid after FIONREAD: " +
+                          std::to_string(descriptor) + " errno=" +
+                          std::to_string(errno));
     return get_termios(descriptor);
 }
 
@@ -51,7 +56,13 @@ public:
         verify_slave = ::open(process.slave_path().c_str(), O_RDWR | O_NOCTTY);
         if (verify_slave < 0)
             throw Failure(__FILE__, __LINE__, "cannot reopen PTY slave");
-        saved = terminal_attributes(verify_slave);
+        if (::fcntl(verify_slave, F_GETFL) < 0)
+            throw Failure(__FILE__, __LINE__, "verify_slave invalid before saved");
+        try {
+            saved = terminal_attributes(verify_slave);
+        } catch (const Failure& e) {
+            throw Failure(__FILE__, __LINE__, std::string("ctor saved: ") + e.what());
+        }
         if (::fcntl(verify_slave, F_GETFL) < 0)
             throw Failure(__FILE__, __LINE__,
                           "verify_slave invalid after saved: " +
@@ -214,7 +225,12 @@ public:
             throw Failure(__FILE__, __LINE__,
                           "verify_slave invalid at finish: " + std::to_string(verify_slave) +
                               " errno=" + std::to_string(errno));
-        termios restored = terminal_attributes(verify_slave);
+        termios restored;
+        try {
+            restored = terminal_attributes(verify_slave);
+        } catch (const Failure& e) {
+            throw Failure(__FILE__, __LINE__, std::string("finish: ") + e.what());
+        }
         if (!termios_equal(restored, saved))
             throw Failure(__FILE__, __LINE__,
                           "TUI did not restore the original terminal attributes");
