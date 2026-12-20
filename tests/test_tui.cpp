@@ -221,10 +221,22 @@ public:
         if (process.exit_code() != code)
             throw Failure(__FILE__, __LINE__,
                           "Unexpected TUI exit status: " + std::to_string(process.exit_code()));
-        if (::fcntl(verify_slave, F_GETFL) < 0)
+        int master_fd = process.master_fd();
+        int process_slave = process.slave_fd();
+        int v_fcntl = ::fcntl(verify_slave, F_GETFL);
+        int v_errno = errno;
+        int m_fcntl = ::fcntl(master_fd, F_GETFL);
+        int m_errno = errno;
+        int s_fcntl = ::fcntl(process_slave, F_GETFL);
+        int s_errno = errno;
+        if (v_fcntl < 0)
             throw Failure(__FILE__, __LINE__,
-                          "verify_slave invalid at finish: " + std::to_string(verify_slave) +
-                              " errno=" + std::to_string(errno));
+                          "finish fds master=" + std::to_string(master_fd) +
+                              "/" + std::to_string(m_fcntl) + "/" + std::to_string(m_errno) +
+                              " process_slave=" + std::to_string(process_slave) +
+                              "/" + std::to_string(s_fcntl) + "/" + std::to_string(s_errno) +
+                              " verify_slave=" + std::to_string(verify_slave) +
+                              "/" + std::to_string(v_fcntl) + "/" + std::to_string(v_errno));
         termios restored;
         try {
             restored = terminal_attributes(verify_slave);
