@@ -413,7 +413,7 @@ struct WebSocketFixture {
                         jstr(actual) != jstr(expected))
                         match = false;
                 }
-                if (match) json_array_append(filtered.get(), record);
+                if (match) json_array_append_new(filtered.get(), json_deep_copy(record));
             }
             result = parse_json("{}");
             json_object_set_new(result.get(), "cookies", filtered.release());

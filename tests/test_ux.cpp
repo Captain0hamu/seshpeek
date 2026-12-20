@@ -820,7 +820,7 @@ TEST(ux, cache_requires_complete_ordered_entries_and_exact_types) {
               }},
              {"add", [](json_t* value) {
                   json_t* entries = json_object_get(value, "entries");
-                  json_array_append(entries, json_array_get(entries, 2));
+                  json_array_append_new(entries, json_deep_copy(json_array_get(entries, 2)));
               }},
              {"reorder", [](json_t* value) {
                   json_t* entries = json_object_get(value, "entries");
