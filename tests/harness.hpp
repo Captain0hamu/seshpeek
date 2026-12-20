@@ -1503,10 +1503,15 @@ inline void set_termios(int fd, const termios& value) {
 }
 
 inline bool termios_equal(const termios& left, const termios& right) {
-    return left.c_iflag == right.c_iflag && left.c_oflag == right.c_oflag &&
-           left.c_cflag == right.c_cflag && left.c_lflag == right.c_lflag &&
-           left.c_ispeed == right.c_ispeed && left.c_ospeed == right.c_ospeed &&
-           std::memcmp(left.c_cc, right.c_cc, sizeof(left.c_cc)) == 0;
+    if (left.c_iflag != right.c_iflag || left.c_oflag != right.c_oflag ||
+        left.c_cflag != right.c_cflag || left.c_lflag != right.c_lflag ||
+        std::memcmp(left.c_cc, right.c_cc, sizeof(left.c_cc)) != 0)
+        return false;
+#if defined(__GLIBC__) || defined(__APPLE__)
+    return left.c_ispeed == right.c_ispeed && left.c_ospeed == right.c_ospeed;
+#else
+    return true;
+#endif
 }
 
 struct PtyPair {
