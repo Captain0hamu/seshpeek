@@ -48,7 +48,7 @@ def validate_provenance(materials):
     for name in ('cmake/capture_link.py', 'cmake/verify_relink.sh', 'flake.nix'):
         if not (materials / 'source/verification' / name).is_file():
             raise ValueError('Missing verification material: ' + name)
-    for name in ('tests/test_cli.py', 'tests/register_tests.cmake'):
+    for name in ('tests/test_cli.cpp', 'tests/register_tests.cmake'):
         if not (materials / 'source/application' / name).is_file():
             raise ValueError('Missing application material: ' + name)
     locks = [json.loads((materials / 'source' / name / 'flake.lock').read_text())

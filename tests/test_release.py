@@ -134,7 +134,7 @@ class ReleaseTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('# Synthetic verification fixture\n')
         application = self.materials / 'source/application'
-        for name in ('tests/test_cli.py', 'tests/register_tests.cmake'):
+        for name in ('tests/test_cli.cpp', 'tests/register_tests.cmake'):
             path = application / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text('# Synthetic application test fixture\n')
@@ -175,13 +175,13 @@ class ReleaseTests(unittest.TestCase):
 
     def test_split_source_application_tests_tampering_rejected(self):
         self.split_materials()
-        (self.materials / 'source/application/tests/test_cli.py').write_text('# Changed\n')
+        (self.materials / 'source/application/tests/test_cli.cpp').write_text('// Changed\n')
         self.refresh_hashes()
         self.assertIn('provenance', self.package_split(ok=False).stderr)
 
     def test_missing_application_test_material_rejected(self):
         self.split_materials()
-        (self.materials / 'source/application/tests/test_cli.py').unlink()
+        (self.materials / 'source/application/tests/test_cli.cpp').unlink()
         provenance = self.materials / 'build/provenance.json'
         value = json.loads(provenance.read_text())
         value['application']['tree_sha256'] = tree_hash(self.materials / 'source/application')

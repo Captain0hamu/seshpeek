@@ -36,7 +36,7 @@ endfunction()
 # sources may not have tests/register_tests.cmake; keep their smoke tests below.
 if(EXISTS "${_bs_source}/tests/register_tests.cmake")
   include("${_bs_source}/tests/register_tests.cmake")
-elseif(EXISTS "${_bs_source}/tests/test_cli.py")
+elseif(EXISTS "${_bs_source}/tests/test_cli.cpp")
   message(WARNING "Application tests/register_tests.cmake is missing; runtime tests are not registered")
 endif()
 

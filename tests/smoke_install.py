@@ -65,8 +65,8 @@ def main():
                                     capture_output=True, text=True, timeout=60)
             if result.returncode:
                 raise RuntimeError(f"installer smoke: exit={result.returncode}; {result.stderr}")
-            if len(command) > 1 and Path(str(command[1])).name == "test_cli.py":
-                summary = re.search(r"Ran ([0-9]+) tests", result.stderr)
+            if any("test-integration" in str(word) for word in command):
+                summary = re.search(r"Ran ([0-9]+) tests", result.stdout)
                 if not summary:
                     raise RuntimeError("CLI suite did not report a test count")
                 cli_counts.append(int(summary.group(1)))
@@ -92,7 +92,15 @@ def main():
         resolved = run(bash, "--noprofile", "-ic", "command -v seshpeek").strip()
         assert resolved == str(prefix / "bin" / name)
         run(prefix / "bin" / name, "--help")
-        run("python3", application / "tests" / "test_cli.py", prefix / "bin" / name)
+        integration = root / "test-integration"
+        pkg_flags = subprocess.check_output(
+            ["pkg-config", "--cflags", "--libs", "sqlite3", "liblz4", "jansson", "openssl"],
+            text=True).split()
+        subprocess.run(["c++", "-std=c++17", "-D_GNU_SOURCE", "-O2", "-pthread",
+                        "-I", str(application / "tests"),
+                        str(application / "tests" / "test_cli.cpp"), *pkg_flags,
+                        "-o", str(integration)], check=True)
+        run(integration, prefix / "bin" / name)
         fixture = root / "fixture"
         stem = f"{name}-{args.upgrade_version}-linux-x86_64"
         shutil.copyfile(binary, fixture / stem)
@@ -107,7 +115,7 @@ def main():
         check_version(args.upgrade_version)
         install("--rollback")
         check_version(version)
-        run("python3", application / "tests" / "test_cli.py", prefix / "bin" / name)
+        run(integration, prefix / "bin" / name)
         stable_lock = prefix / "share" / f".{name}-installer.lock"
         lock_identity = (stable_lock.stat().st_dev, stable_lock.stat().st_ino)
         install("--uninstall")
