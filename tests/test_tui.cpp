@@ -52,6 +52,11 @@ public:
         if (verify_slave < 0)
             throw Failure(__FILE__, __LINE__, "cannot reopen PTY slave");
         saved = terminal_attributes(verify_slave);
+        if (::fcntl(verify_slave, F_GETFL) < 0)
+            throw Failure(__FILE__, __LINE__,
+                          "verify_slave invalid after saved: " +
+                              std::to_string(verify_slave) +
+                              " errno=" + std::to_string(errno));
         resize(rows, columns, false);
     }
 
@@ -205,6 +210,10 @@ public:
         if (process.exit_code() != code)
             throw Failure(__FILE__, __LINE__,
                           "Unexpected TUI exit status: " + std::to_string(process.exit_code()));
+        if (::fcntl(verify_slave, F_GETFL) < 0)
+            throw Failure(__FILE__, __LINE__,
+                          "verify_slave invalid at finish: " + std::to_string(verify_slave) +
+                              " errno=" + std::to_string(errno));
         termios restored = terminal_attributes(verify_slave);
         if (!termios_equal(restored, saved))
             throw Failure(__FILE__, __LINE__,
