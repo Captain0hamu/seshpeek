@@ -308,7 +308,7 @@ jobs:
           grep -q 'Advanced Micro Devices X86-64' "$RUNNER_TEMP/portable-elf.txt"
           if grep -E 'INTERP|\(NEEDED\)|\(RUNPATH\)|\(RPATH\)' "$RUNNER_TEMP/portable-elf.txt"; then exit 1; fi
           nix develop ./verification#tests --override-input application "git+file://$PWD/source?rev=$SOURCE_SHA" --no-write-lock-file -c \
-            sh -c 'c++ -std=c++17 -D_GNU_SOURCE -O2 -pthread -I source/tests source/tests/test_cli.cpp $(pkg-config --cflags --libs sqlite3 liblz4 jansson openssl) -o "$RUNNER_TEMP/test-integration" && "$RUNNER_TEMP/test-integration" "$0"' "$binary"
+            sh -c 'c++ -std=c++17 -D_GNU_SOURCE -O2 -pthread -I source/tests source/tests/test_cli.cpp $(pkg-config --cflags --libs sqlite3 liblz4 jansson openssl) -pthread -lutil -o "$RUNNER_TEMP/test-integration" && "$RUNNER_TEMP/test-integration" "$0"' "$binary"
           extra=()
           if [ "${{ inputs.prepare_release }}" != "true" ]; then extra+=(--skip-nixpkgs-source); fi
           nix develop ./verification#tests --override-input application "git+file://$PWD/source?rev=$SOURCE_SHA" --no-write-lock-file -c \

@@ -17,7 +17,7 @@ export PYTHONPATH="$root/source/verification${PYTHONPATH:+:$PYTHONPATH}"
 cxx=${CXX:-c++}
 "$cxx" -std=c++17 -D_GNU_SOURCE -O2 -I "$root/source/application/tests" \
   "$root/source/application/tests/test_cli.cpp" \
-  $(pkg-config --cflags --libs sqlite3 liblz4 jansson openssl) -pthread \
+  $(pkg-config --cflags --libs sqlite3 liblz4 jansson openssl) -pthread -lutil \
   -o "$work/test-integration"
 "$work/test-integration" "$work/relink/$executable"
 library=$(find "$work/relink/inputs" -name libglib-2.0.a)

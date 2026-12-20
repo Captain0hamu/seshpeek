@@ -99,7 +99,7 @@ def main():
         subprocess.run(["c++", "-std=c++17", "-D_GNU_SOURCE", "-O2", "-pthread",
                         "-I", str(application / "tests"),
                         str(application / "tests" / "test_cli.cpp"), *pkg_flags,
-                        "-o", str(integration)], check=True)
+                        "-lutil", "-o", str(integration)], check=True)
         run(integration, prefix / "bin" / name)
         fixture = root / "fixture"
         stem = f"{name}-{args.upgrade_version}-linux-x86_64"
