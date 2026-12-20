@@ -1497,10 +1497,24 @@ inline std::string base64_encode(const std::string& input) {
 
 inline termios get_termios(int fd) {
     termios value {};
-    if (::tcgetattr(fd, &value) != 0)
+    if (::tcgetattr(fd, &value) != 0) {
+        struct stat info {};
+        int stat_ok = ::fstat(fd, &info);
+        char link[256] = {0};
+        std::string target;
+        if (stat_ok == 0 && S_ISCHR(info.st_mode)) {
+            std::string proc = "/dev/fd/" + std::to_string(fd);
+            ssize_t n = ::readlink(proc.c_str(), link, sizeof(link) - 1);
+            if (n > 0) target.assign(link, static_cast<size_t>(n));
+        }
         throw Failure(__FILE__, __LINE__,
                       "tcgetattr failed fd=" + std::to_string(fd) +
-                          " errno=" + std::to_string(errno));
+                          " errno=" + std::to_string(errno) +
+                          " isatty=" + std::to_string(::isatty(fd)) +
+                          " fstat=" + std::to_string(stat_ok) +
+                          " mode=" + std::to_string(stat_ok == 0 ? (info.st_mode & S_IFMT) : 0) +
+                          " tty=" + target);
+    }
     return value;
 }
 
