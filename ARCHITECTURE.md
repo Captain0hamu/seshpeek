@@ -132,7 +132,7 @@ raw binary一致とpackage全体の再現性は別gateとして検証します�
 
 **普段:** `./dev test` → 必要な検証 tools を取得 → CMake → CTest。
 未commit の source / tests を試せます。test registry は CMake の一つだけです。
-Python は検証環境の依存で、通常 build / runtime の依存ではありません。
+runtime tests は C17 / C++17 で、Python は検証ツール・smoke の依存で通常 build / runtime の依存ではありません。
 
 **CI / release:** source SHA と tools SHA を固定 → clean な二つの入力を確認 → 同じ CMake / CTest を実行。
 static 配布では実際に使用した source / objects / library sources / relink tools を収録します。

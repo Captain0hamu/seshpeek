@@ -1,7 +1,7 @@
 # Functional/runtime tests owned by the application checkout.
 # Included by the external verification checkout's cmake/register_tests.cmake
-# after it defines _bs_source, _bs_verification, bs_verification_harness and
-# bs_source_python. Add new runtime tests here.
+# after it defines _bs_source, _bs_verification and bs_verification_harness.
+# Runtime tests are C/C++17; add new runtime tests here.
 
 add_executable(test-session-model "${_bs_source}/tests/test_session_model.c"
   "${_bs_source}/src/session.c" "${_bs_source}/src/session_json.c"
@@ -79,8 +79,34 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_tests_properties(process-adapter PROPERTIES TIMEOUT 15)
 endif()
 
-bs_source_python(session-json test_session_model.py $<TARGET_FILE:test-session-model>)
-bs_source_python(tui test_tui.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
+find_package(Threads REQUIRED)
+
+function(bs_source_cxx name source)
+  add_executable(${name} "${_bs_source}/tests/${source}")
+  bs_verification_harness(${name})
+  set_target_properties(${name} PROPERTIES
+    CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+  target_include_directories(${name} PRIVATE "${_bs_source}/tests")
+  target_compile_definitions(${name} PRIVATE ${BSESS_PLATFORM_DEFINE})
+  target_compile_options(${name} PRIVATE -UNDEBUG -Wno-conversion
+    -Wno-unused-parameter -Wno-unused-function -Wno-range-loop-construct)
+  target_link_libraries(${name} PRIVATE PkgConfig::DEPS Threads::Threads)
+endfunction()
+
+add_executable(test-session-json "${_bs_source}/tests/test_session_model.cpp")
+bs_verification_harness(test-session-json)
+set_target_properties(test-session-json PROPERTIES
+  CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(test-session-json PRIVATE "${_bs_source}/tests")
+target_compile_definitions(test-session-json PRIVATE ${BSESS_PLATFORM_DEFINE})
+target_compile_options(test-session-json PRIVATE -UNDEBUG -Wno-conversion
+  -Wno-unused-parameter -Wno-unused-function -Wno-range-loop-construct)
+target_link_libraries(test-session-json PRIVATE PkgConfig::DEPS Threads::Threads)
+add_dependencies(test-session-json test-session-model)
+add_test(NAME session-json COMMAND test-session-json $<TARGET_FILE:test-session-model>)
+
+bs_source_cxx(test-tui test_tui.cpp)
+add_test(NAME tui COMMAND test-tui $<TARGET_FILE:${BS_RELEASE_NAME}>)
 set_tests_properties(tui PROPERTIES TIMEOUT 90)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
@@ -100,27 +126,44 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
   endforeach()
   add_test(NAME darwin-metadata COMMAND test-darwin-metadata)
   add_test(NAME unavailable-capabilities COMMAND test-unavailable)
-  bs_source_python(darwin-offline test_darwin_offline.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_source_python(darwin-chrome-profiles test_darwin_chrome_profiles.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  bs_source_cxx(test-darwin-offline test_darwin_offline.cpp)
+  add_test(NAME darwin-offline COMMAND test-darwin-offline $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  bs_source_cxx(test-darwin-chrome-profiles test_darwin_chrome_profiles.cpp)
+  add_test(NAME darwin-chrome-profiles COMMAND test-darwin-chrome-profiles $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  set_tests_properties(darwin-offline darwin-chrome-profiles PROPERTIES TIMEOUT 90)
 else()
-  bs_source_python(branding test_branding.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_source_python(platform-runtime test_platform.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_source_python(integration test_cli.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_source_python(ux test_ux.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_source_python(completion test_completion.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_source_python(offline-extra test_offline_extra.py)
-  bs_source_python(live-protocol test_live_protocol.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_source_python(chrome-offline test_chrome_offline.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_source_python(chrome-profiles test_chrome_profiles.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-  bs_source_python(extended-features test_extended_features.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  bs_source_cxx(test-branding test_branding.cpp)
+  add_test(NAME branding COMMAND test-branding $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  bs_source_cxx(test-platform-runtime test_platform.cpp)
+  add_test(NAME platform-runtime COMMAND test-platform-runtime $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  bs_source_cxx(test-integration test_cli.cpp)
+  add_test(NAME integration COMMAND test-integration $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  bs_source_cxx(test-ux test_ux.cpp)
+  add_test(NAME ux COMMAND test-ux $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  bs_source_cxx(test-completion test_completion.cpp)
+  add_test(NAME completion COMMAND test-completion $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  bs_source_cxx(test-offline-extra test_offline_extra.cpp)
+  add_test(NAME offline-extra COMMAND test-offline-extra)
   if(BSESS_SANITIZE)
     set_property(TEST offline-extra APPEND PROPERTY ENVIRONMENT
       "BSESS_TEST_CFLAGS=-fsanitize=address,undefined -fno-omit-frame-pointer")
   endif()
+  bs_source_cxx(test-live-protocol test_live_protocol.cpp)
+  add_test(NAME live-protocol COMMAND test-live-protocol $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  bs_source_cxx(test-chrome-offline test_chrome_offline.cpp)
+  add_test(NAME chrome-offline COMMAND test-chrome-offline $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  bs_source_cxx(test-chrome-profiles test_chrome_profiles.cpp)
+  add_test(NAME chrome-profiles COMMAND test-chrome-profiles $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  bs_source_cxx(test-extended-features test_extended_features.cpp)
+  add_test(NAME extended-features COMMAND test-extended-features $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  set_tests_properties(session-json branding platform-runtime integration ux completion
+    offline-extra live-protocol chrome-offline chrome-profiles extended-features
+    PROPERTIES TIMEOUT 120)
 endif()
 
+bs_source_cxx(test-sessionstore-cookies test_sessionstore_cookies.cpp)
+add_test(NAME sessionstore-cookies COMMAND test-sessionstore-cookies $<TARGET_FILE:${BS_RELEASE_NAME}>)
+set_tests_properties(sessionstore-cookies PROPERTIES TIMEOUT 120)
+
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-  "${_bs_source}/tests/test_sessionstore_cookies.py")
-if(EXISTS "${_bs_source}/tests/test_sessionstore_cookies.py")
-  bs_source_python(sessionstore-cookies test_sessionstore_cookies.py $<TARGET_FILE:${BS_RELEASE_NAME}>)
-endif()
+  "${_bs_source}/tests/test_sessionstore_cookies.cpp")

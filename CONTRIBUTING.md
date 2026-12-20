@@ -1,7 +1,7 @@
 # 開発への参加
 
-通常の runtime ビルドは C17 / CMake のみです。Python・browser・検証 checkout は
-runtime の依存ではありません。テスト時だけ、次の入口が検証ツールを自動取得します。
+通常の runtime ビルドは C17 / CMake のみです。browser・検証 checkout は
+runtime の依存ではありません。runtime tests は C17 / C++17、検証ツールと smoke は Python 3 です。テスト時だけ、次の入口が検証ツールを自動取得します。
 
 ```sh
 git clone https://github.com/Captain0hamu/seshpeek.git
@@ -13,7 +13,7 @@ cd seshpeek
 
 `--nix` は任意です（flakes 有効の Nix が必要）。検証側の lock 済み `#tests` 環境を使い、
 アプリ側 flake の override は不要です。省略時は host の C compiler、CMake、pkg-config、
-開発 libraries、Python 3、テスト用 GI / cryptography / Bash / Zsh / Fish 等が必要です。
+開発 libraries、C++17 compiler、Python 3、テスト用 GI / cryptography / Bash / Zsh / Fish 等が必要です。
 依存不足なら `./dev test --nix` を使用してください。
 
 `verification.json` の **exact commit** だけを `.cache/verification` に取得します。
@@ -24,12 +24,12 @@ CI / release の clean checkout・exact SHA・provenance 検査を代替しま�
 
 ## テストを編集・追加する場合
 
-通常の functional / runtime tests（C harness と runtime Python suite）は
+通常の functional / runtime tests（C harness と C++17 suite）は
 application repo の `tests/` に置き、`tests/register_tests.cmake` で登録します。
 検証 checkout を編集しなくても、main 側の変更だけで機能テストを追加・修正できます。
 
 ```sh
-# 例: tests/test_cli.py や tests/test_tui.py を編集
+# 例: tests/test_cli.cpp や tests/test_tui.cpp を編集
 ./dev test --nix --test 'integration|tui'
 ./dev test --nix --sanitize --test 'offline-extra|integration'
 ```
@@ -60,10 +60,10 @@ application 側 `tests/register_tests.cmake` を include します。main / veri
 
 | 変更する意味 | 実装 | 主な functional tests（application `tests/`） |
 |---|---|---|
-| domain / path / security / expiry / context の選択 | `src/cookie.c` | Cookie core tests、`test_offline_extra.py` / `test_chrome_offline.py` / `test_live_protocol.py` |
+| domain / path / security / expiry / context の選択 | `src/cookie.c` | Cookie core tests、`test_offline_extra.cpp` / `test_chrome_offline.cpp` / `test_live_protocol.cpp` |
 | normalized JSON と borrowed view の境界 | `src/cookie_json.c` | 境界 tests、任意の追加 field / null / 順序の回帰確認 |
-| session role / evidence / grouping / warnings | `src/session.c` | `test_session_model.c` / `test_session_model.py` |
-| session の JSON 互換性・staging | `src/session_json.c` | `test_session_model.py`、CLI integration / UX tests |
+| session role / evidence / grouping / warnings | `src/session.c` | `test_session_model.c` / `test_session_model.cpp` |
+| session の JSON 互換性・staging | `src/session_json.c` | `test_session_model.cpp`、CLI integration / UX tests |
 | tab 選択 / binding 再検証 / short ref・TTL | `src/tab.c` | `test_tab_model.c`、UX / live protocol tests |
 | tab / ref cache の JSON 境界 | `src/tab_json.c` | metadata 型・cache schema・順序・追加fieldの回帰確認 |
 

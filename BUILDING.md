@@ -2,7 +2,7 @@
 
 [日本語 README](README.md) · [English README](README.en.md)
 
-通常の C17 build に Python・検証 checkout・ブラウザーの同梱は不要です。
+通常の C17 build に C++17 compiler・Python・検証 checkout・ブラウザーの同梱は不要です。
 
 ## Linux の依存
 

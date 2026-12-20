@@ -45,13 +45,13 @@ Linux の v11 鍵や弱い process adapter で代用しない。
 - `main.c` の Darwin dispatch は managed live / browser / instance を
   profile DB、runtime instance record、browser、network、keyring の操作前に拒否する。
   Chrome offline の explicit profile / URL 抽出は許可する。
-- 必須: `test_darwin_offline.py BINARY`、`test_unavailable.c`、`test_darwin_metadata.c`。
+- 必須: `test_darwin_offline.cpp`、`test_unavailable.c`、`test_darwin_metadata.c`。
   C harness は Release の `NDEBUG` により assert が消えないよう `-UNDEBUG` を付ける。
   Unavailable harness は `live_unavailable.c`、metadata harness は Darwin metadata source と
   Jansson に link する。各 harness が小さな `bs_fail` を持つため util.c は link しない。
 - Firefox core 全体の追加試験は native adapter 対応済みの offline suite を CMake で選ぶ。
   Linux lifecycle / Chrome tests を skip して full parity と呼ばない。
-- Chrome offline の Darwin 専用 synthetic metadata test（`test_darwin_chrome_profiles.py`）と
+- Chrome offline の Darwin 専用 synthetic metadata test（`test_darwin_chrome_profiles.cpp`）と
   isolated synthetic Keychain fixture が別 checkout にあるが、この Linux 環境では実行できない。
 - Browser smoke、実 Chrome v10 復号、実 Keychain、managed live、
   Mach-O 配布 / signing / notarization は未完了・未検証（実 Chrome / Keychain は

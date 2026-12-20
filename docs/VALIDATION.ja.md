@@ -5,9 +5,28 @@
 実サイト手動確認の節に限り、ユーザーの明示許可を得て既存 Firefox profile を読み取った。
 実 Cookie/profile、account identity、応答 HTML は repo・検証ログへ保存していない。
 
-現行状態の目安（2026-12-20）: CI `50511010724` は main `45a0a20` / verification `b5d9267` で全 10 verification jobs success。
-手元の `main` は fork の `fix/firefox-sessionstore-cookies` を merge した `4aecafb` で、これは `45a0a20` 以降の未 push merge。
+現行状態の目安（2026-12-20）: 公開 release は `v0.6.1`（main `b768315` / verification `e66d9f7`、latest）。
+main は license 更新（MITNC-1.0）の `c7987f4` と、runtime tests を C++17 に移行した作業を含む。
 公開文書の index は [README.ja.md](README.ja.md)。以下の各節は実施時点の記録としてそのまま保持する。
+
+## Runtime tests の C++17 移行（2026-12-20）
+
+- main 作業ツリー: `tests/*.py`（17 files）を C++17 に移植し、`tests/harness.hpp` を追加。
+  `fixtures.py` / `source_context.py` / runtime Python suite を削除。product は C17 のまま。
+- CMake: `BUILD_TESTING=ON` のときだけ `enable_language(CXX)`、`CMAKE_CXX_STANDARD=17`。
+  runtime tests は `tests/register_tests.cmake` で `test-*` executable + `add_test` として登録。
+  Python は検証 checkout の release / installer / smoke / tool tests のみ。
+- ローカル実測（Linux/NixOS x86_64、verification checkout dirty `a900d8f` + C++ tests 対応）:
+  - Release CTest 33/33 PASS（`--parallel 4` で 84.23秒 / 85.54秒）。
+  - ASan/UBSan 選択 20/20 PASS（`-LE host-tool`、15.65秒）。
+  - 内訳: session-json 8、branding 6、platform-runtime 9、integration 18、ux 31、completion 18、
+    offline-extra 22、live-protocol 34、chrome-offline 34、chrome-profiles 24、
+    extended-features 10、sessionstore-cookies 9、tui 28、Darwin offline 8 / Darwin chrome profiles 4
+    （Darwin 分は source 移植のみで Linux では未実行）。
+- verification checkout 変更: `test_release.py` / `materials_context.py` の application material を
+  `tests/test_cli.cpp` に変更、`verify_relink.sh` と `smoke_install.py` は `test_cli.cpp` を
+  その場で C++17 compile して実行、workflow の portable check も同じ compile に変更。
+  `cmake/register_tests.cmake` の旧 source 判定を `test_cli.cpp` に変更。
 
 ## Release 0.6.1 prep（2026-12-20）
 
