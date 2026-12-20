@@ -51,35 +51,21 @@ public:
         if (::fcntl(process.master_fd(), F_GETFL) < 0 ||
             ::fcntl(slave, F_GETFL) < 0)
             throw Failure(__FILE__, __LINE__, "PTY fds invalid after spawn");
-        verify_slave = ::open(process.slave_path().c_str(), O_RDWR | O_NOCTTY);
-        if (verify_slave < 0)
+        int attributes_fd = ::open(process.slave_path().c_str(), O_RDWR | O_NOCTTY);
+        if (attributes_fd < 0)
             throw Failure(__FILE__, __LINE__, "cannot reopen PTY slave");
-        if (::fcntl(verify_slave, F_GETFL) < 0)
-            throw Failure(__FILE__, __LINE__, "verify_slave invalid before saved");
-        try {
-            saved = terminal_attributes(verify_slave);
-        } catch (const Failure& e) {
-            throw Failure(__FILE__, __LINE__, std::string("ctor saved: ") + e.what());
-        }
-        if (::fcntl(verify_slave, F_GETFL) < 0)
-            throw Failure(__FILE__, __LINE__,
-                          "verify_slave invalid after saved: " +
-                              std::to_string(verify_slave) +
-                              " errno=" + std::to_string(errno));
+        saved = terminal_attributes(attributes_fd);
+        ::close(attributes_fd);
         resize(rows, columns, false);
     }
 
-    ~Terminal() {
-        close();
-        if (verify_slave >= 0) { ::close(verify_slave); verify_slave = -1; }
-    }
+    ~Terminal() { close(); }
 
     void resize(int rows, int columns, bool notify = true) {
         struct winsize size {};
         size.ws_row = static_cast<unsigned short>(rows);
         size.ws_col = static_cast<unsigned short>(columns);
-        if (verify_slave >= 0)
-            ::ioctl(verify_slave, TIOCSWINSZ, &size);
+        ::ioctl(slave, TIOCSWINSZ, &size);
         if (notify) process.send_signal(SIGWINCH);
     }
 
