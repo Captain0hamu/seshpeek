@@ -10,7 +10,7 @@ const std::vector<std::string> kChannels = {
 
 struct DarwinChromeProfilesFixture {
     TempDir temp{"seshpeek-darwin-profiles-"};
-    fs::path root = fs::path(temp.path()).lexically_normal();
+    fs::path root = fs::canonical(temp.path());
     fs::path home = root / "home";
     fs::path base = home / "Library/Application Support/Google";
     fs::path runtime = root / "runtime";

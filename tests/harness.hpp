@@ -43,6 +43,11 @@
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <util.h>
+#elif defined(__linux__)
+#include <pty.h>
+#endif
 
 #include <jansson.h>
 #include <lz4.h>
@@ -1522,6 +1527,15 @@ struct PtyPair {
 
 inline PtyPair open_pty(int rows, int cols, bool nonblocking_master = true) {
     PtyPair pair;
+    struct winsize size {};
+    size.ws_row = static_cast<unsigned short>(rows);
+    size.ws_col = static_cast<unsigned short>(cols);
+#if defined(__APPLE__) || defined(__linux__)
+    char name[256] = {0};
+    if (::openpty(&pair.master, &pair.slave, name, nullptr, &size) != 0)
+        throw Failure(__FILE__, __LINE__, "openpty failed");
+    pair.slave_path = name;
+#else
     pair.master = ::posix_openpt(O_RDWR | O_NOCTTY);
     if (pair.master < 0)
         throw Failure(__FILE__, __LINE__, "posix_openpt failed");
@@ -1540,10 +1554,8 @@ inline PtyPair open_pty(int rows, int cols, bool nonblocking_master = true) {
         ::close(pair.master);
         throw Failure(__FILE__, __LINE__, "open slave failed");
     }
-    struct winsize size {};
-    size.ws_row = static_cast<unsigned short>(rows);
-    size.ws_col = static_cast<unsigned short>(cols);
     ::ioctl(pair.slave, TIOCSWINSZ, &size);
+#endif
     if (nonblocking_master) {
         int flags = ::fcntl(pair.master, F_GETFL, 0);
         if (flags >= 0) ::fcntl(pair.master, F_SETFL, flags | O_NONBLOCK);

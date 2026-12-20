@@ -80,6 +80,10 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 
 find_package(Threads REQUIRED)
+find_library(BSESS_UTIL_LIBRARY util)
+if(NOT BSESS_UTIL_LIBRARY)
+  message(FATAL_ERROR "openpty requires libutil")
+endif()
 
 function(bs_source_cxx name source)
   add_executable(${name} "${_bs_source}/tests/${source}")
@@ -90,7 +94,7 @@ function(bs_source_cxx name source)
   target_compile_definitions(${name} PRIVATE ${BSESS_PLATFORM_DEFINE})
   target_compile_options(${name} PRIVATE -UNDEBUG -Wno-conversion
     -Wno-unused-parameter -Wno-unused-function -Wno-range-loop-construct)
-  target_link_libraries(${name} PRIVATE PkgConfig::DEPS Threads::Threads)
+  target_link_libraries(${name} PRIVATE PkgConfig::DEPS Threads::Threads ${BSESS_UTIL_LIBRARY})
 endfunction()
 
 add_executable(test-session-json "${_bs_source}/tests/test_session_model.cpp")
@@ -101,7 +105,7 @@ target_include_directories(test-session-json PRIVATE "${_bs_source}/tests")
 target_compile_definitions(test-session-json PRIVATE ${BSESS_PLATFORM_DEFINE})
 target_compile_options(test-session-json PRIVATE -UNDEBUG -Wno-conversion
   -Wno-unused-parameter -Wno-unused-function -Wno-range-loop-construct)
-target_link_libraries(test-session-json PRIVATE PkgConfig::DEPS Threads::Threads)
+target_link_libraries(test-session-json PRIVATE PkgConfig::DEPS Threads::Threads ${BSESS_UTIL_LIBRARY})
 add_dependencies(test-session-json test-session-model)
 add_test(NAME session-json COMMAND test-session-json $<TARGET_FILE:test-session-model>)
 

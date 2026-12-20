@@ -360,9 +360,11 @@ TEST(tui, hjkl_enter_arrows_help_and_metadata_only_details) {
     TuiFixture f;
     auto t = f.start();
     f.tabs(*t);
-    for (const auto& [down, up] :
+    for (const auto& entry :
          std::vector<std::pair<std::string, std::string>>{
              {"j", "k"}, {"\x1b[B", "\x1b[A"}}) {
+        const std::string& down = entry.first;
+        const std::string& up = entry.second;
         t->send(down);
         t->expect([](const std::string& s) {
             return std::regex_search(s, std::regex("> [^\\r\\n]*Second fixture"));
@@ -384,9 +386,11 @@ TEST(tui, hjkl_enter_arrows_help_and_metadata_only_details) {
     t->ready("Help / key bindings");
     t->send("?");
     f.tabs(*t);
-    for (const auto& [select_key, back_key] :
+    for (const auto& entry :
          std::vector<std::pair<std::string, std::string>>{
              {"l", "h"}, {"\r", "\x1b[D"}, {"\x1b[C", "h"}}) {
+        const std::string& select_key = entry.first;
+        const std::string& back_key = entry.second;
         t->send(select_key);
         f.actions(*t);
         t->send(select_key);
@@ -487,9 +491,11 @@ TEST(tui, session_cookies_explicit_reveal_and_scope_reset) {
     t->send("v");
     t->ready("Tabs:");
     f.assert_hidden(*t);
-    for (const auto& [key, field] :
+    for (const auto& item :
          std::vector<std::pair<std::string, std::string>>{
              {"s", "\"sessions\""}, {"c", "\"cookies\""}}) {
+        const std::string& key = item.first;
+        const std::string& field = item.second;
         t->send(key);
         t->ready("Result [REDACTED]");
         t->expect([&](const std::string& s) { return s.find(field) != std::string::npos; },
@@ -666,8 +672,10 @@ TEST(tui, url_editor_validation_editing_arrows_cancel_and_scope) {
 
 TEST(tui, url_editor_bound_and_control_exit_restore_terminal) {
     TuiFixture f;
-    for (const auto& [control, code] :
+    for (const auto& entry :
          std::vector<std::pair<int, int>>{{3, 130}, {4, 0}, {-SIGTERM, 143}}) {
+        const int control = entry.first;
+        const int code = entry.second;
         auto t = f.start();
         f.tabs(*t);
         t->send("u");
@@ -788,9 +796,11 @@ TEST(tui, chrome_discovery_url_metadata_fifo_and_explicit_url) {
                      {std::string("sessionid"), std::string("TEST-OTHER-SITE"),
                       std::string("other.test"), std::string("/")});
     }
-    for (const auto& [key, field] :
+    for (const auto& item :
          std::vector<std::pair<std::string, std::string>>{
              {"s", "\"sessions\""}, {"c", "\"cookies\""}}) {
+        const std::string& key = item.first;
+        const std::string& field = item.second;
         t->send(key);
         t->ready("Result [REDACTED]");
         t->expect([&](const std::string& s) { return s.find(field) != std::string::npos; },
@@ -898,10 +908,13 @@ TEST(tui, action_menu_preserves_second_tab_scope_and_clears_values) {
     f.assert_hidden(*t);
     std::vector<std::string> forbidden = {"TEST-SESSION-ONLY", "TEST-CSRF-ONLY",
                                           "TEST-AUTH-ONLY", "TEST-PREFERENCE"};
-    for (const auto& [movement, choice, field] :
+    for (const auto& item :
          std::vector<std::tuple<std::string, std::string, std::string>>{
              {"j", "Session candidates", "\"sessions\""},
              {"\x1b[B\x1b[B", "Cookies", "\"cookies\""}}) {
+        const std::string& movement = std::get<0>(item);
+        const std::string& choice = std::get<1>(item);
+        const std::string& field = std::get<2>(item);
         t->send("h");
         f.actions(*t);
         t->send(movement);
@@ -1151,9 +1164,11 @@ TEST(tui, no_color_resize_and_narrow_quit) {
 
 TEST(tui, signals_and_ctrl_c_restore_terminal) {
     TuiFixture f;
-    for (const auto& [sig, code] :
+    for (const auto& entry :
          std::vector<std::pair<int, int>>{{SIGINT, 130}, {SIGTERM, 143}, {SIGHUP, 129},
                                           {0, 130}}) {
+        const int sig = entry.first;
+        const int code = entry.second;
         auto t = f.start();
         f.tabs(*t);
         if (sig == 0) t->send("\x03");

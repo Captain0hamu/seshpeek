@@ -11,7 +11,7 @@ const std::vector<std::string> kSecrets = {
 
 struct DarwinOfflineFixture {
     TempDir temp{"bsess-darwin-"};
-    fs::path root = fs::path(temp.path()).lexically_normal();
+    fs::path root = fs::canonical(temp.path());
     fs::path registry = root / "Library/Application Support/Firefox";
     fs::path profile = registry / "Profiles/synthetic.default";
     Sqlite db;
