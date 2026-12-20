@@ -41,6 +41,8 @@ public:
         PtyProcess::write_hook = nullptr;
         process = PtyProcess::spawn(command, &env, rows, columns, "", true);
         slave = process.slave_fd();
+        if (slave < 0)
+            throw Failure(__FILE__, __LINE__, "PTY slave fd missing after spawn");
         saved = terminal_attributes(slave);
         resize(rows, columns, false);
     }

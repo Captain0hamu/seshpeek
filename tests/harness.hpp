@@ -1498,7 +1498,9 @@ inline std::string base64_encode(const std::string& input) {
 inline termios get_termios(int fd) {
     termios value {};
     if (::tcgetattr(fd, &value) != 0)
-        throw Failure(__FILE__, __LINE__, "tcgetattr failed");
+        throw Failure(__FILE__, __LINE__,
+                      "tcgetattr failed fd=" + std::to_string(fd) +
+                          " errno=" + std::to_string(errno));
     return value;
 }
 
