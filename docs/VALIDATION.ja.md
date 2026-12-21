@@ -5,9 +5,45 @@
 実サイト手動確認の節に限り、ユーザーの明示許可を得て既存 Firefox profile を読み取った。
 実 Cookie/profile、account identity、応答 HTML は repo・検証ログへ保存していない。
 
-現行状態の目安（2026-12-20）: 公開 release は `v0.6.1`（main `b768315` / verification `e66d9f7`、latest）。
-main は license 更新（MITNC-1.0）の `c7987f4` と、runtime tests を C++17 に移行した作業を含む。
+現行状態の目安（2026-12-21）: 公開 release は `v0.6.2`（main `613872d` / verification `7473b0a`、latest）。
+`v0.6.2` は TUI の semantic color palette と工程表示、C++17 runtime tests、MITNC-1.0 license を含む。
 公開文書の index は [README.ja.md](README.ja.md)。以下の各節は実施時点の記録としてそのまま保持する。
+
+## Release 0.6.2（TUI 配色・工程表示・C++17 tests、2026-12-21）
+
+- 固定 pair: main `613872d6c5df5673df2e4cca0b37835be234c12d`、verification
+  `7473b0ad65a6c8361963fd35083b76af05a262e4`。annotated tag `v0.6.2` を push。
+- 変更:
+  - `src/tui_render.c`: 256-color semantic palette を追加。brand / heading / label / ref /
+    URL / title / value / warning / error / dim / JSON key・punctuation・number・literal を
+    情報種別ごとに固定色で表示し、選択行は背景色（`48;5;53`）で強調。`--color never`・
+    `NO_COLOR`・`TERM=dumb` では SGR を出さず、色除去後の出力は従来の plain 出力と一致。
+    画面上部に工程表示（`1/5 Browser` → `2/5 Profile` → `3/5 Tabs` → `4/5 Item` → `5/5 Result`、
+    URL editor は `3/5 URL`）を追加。help / footer のキー説明と status を状態別に色分け。
+    制御文字・Unicode の escape、viewport 上限、選択行、horizontal scroll の挙動は維持。
+  - `src/main.c`: `help tui` に工程表示・semantic colors・`NO_COLOR` の説明を追加。
+  - `tests/test_tui_render.c`: palette の SGR、色なし時の byte 一致、選択行、help、URL editor を検査。
+  - `tests/test_tui.cpp`: 実 PTY で工程表示・palette・`--color never`・`help tui` を検査。
+  - `assets/demo/tui.gif` / `cli.gif` と JSON を新 UI で再録画（合成 Firefox fixture のみ、
+    `test_demo.py` 11 tests PASS）。
+  - `release.json` / `include/bsess_brand.h` を `0.6.2`、README / BUILDING / INSTALL /
+    DARWIN_EXPERIMENTAL / assets/demo/README を更新。
+- ローカル実測（Linux/NixOS x86_64）:
+  - Release 全 CTest 33/33 PASS（`--parallel 4`、75.82秒 / 75.91秒）。ASan/UBSan 全 CTest
+    33/33 PASS（90.68秒）。`tui-render` / `tui-input` / `tui-job` / `tui` は Release・ASan とも PASS。
+  - `DEMO_BINARY=build-dev/nix/normal/seshpeek` で `test_demo.py` 11/11 PASS。
+- CI: main push `50709590985` は identity / native / portable / darwin arm64・x86_64 /
+  portability 6 構成の全 10 verification jobs success。tag `v0.6.2` の workflow_dispatch
+  `50710488374`（`publish=true` / `latest=true`）は verify 全 job と `publish / publish` が success。
+- 公開: GitHub Release `v0.6.2`（10 assets、draft=false、prerelease=false、latest）。公開 asset を
+  `gh release download` し、`SHA256SUMS` 9 entries 全件 OK、`PROVENANCE.txt` の source/verification SHA
+  一致、公開 binary `--version` が `seshpeek 0.6.2`、source archive に `tests/test_cli.cpp` /
+  `tests/test_tui.cpp` / `tests/harness.hpp` / `src/tui_render.c` と `release.json` 0.6.2 を確認。
+  `install.sh --artifact-dir` で `/tmp/opencode/release062-install` へ install し、
+  `seshpeek` / `bsess` / `seshui` の `--version` が `seshpeek 0.6.2` を返すことを確認。
+- 未検証範囲は 0.6.1 と同じ: macOS native build / 実 macOS Chrome v10 / Keychain、
+  実 KWallet5/6 daemon 経路、Windows/DPAPI、実資格情報による認証成立。macOS の CI は
+  synthetic offline tests のみで、実 Chrome / Keychain の native 検証ではない。
 
 ## Runtime tests の C++17 移行（2026-12-20）
 
