@@ -53,6 +53,102 @@ static void bounded(const char *s, unsigned columns, unsigned rows, bool color)
     }
 }
 
+static char *strip_sgr(const char *s)
+{
+    char *out = malloc(strlen(s) + 1);
+    assert(out);
+    size_t n = 0;
+    while (*s) {
+        if (*s == '\033') {
+            const char *start = s;
+            assert(s[1] == '[');
+            s += 2;
+            while (*s && !(*s >= '@' && *s <= '~'))
+                ++s;
+            assert(*s);
+            if (*s != 'm') {
+                size_t length = (size_t)(s + 1 - start);
+                memcpy(out + n, start, length);
+                n += length;
+            }
+            ++s;
+            continue;
+        }
+        out[n++] = *s++;
+    }
+    out[n] = '\0';
+    return out;
+}
+
+static void palette(void)
+{
+    bs_tui_view view = {
+        .screen = BS_TUI_RESULT,
+        .columns = 80,
+        .lines = 24,
+        .redacted = true,
+        .color = true,
+        .result = "{\n  \"key\": \"synthetic\",\n  \"value\": \"[redacted]\",\n"
+                  "  \"url\": \"https://example.test/\",\n  \"count\": 2,\n"
+                  "  \"flag\": true\n}\n"};
+    char *colored = render(&view);
+    char *plain = strip_sgr(colored);
+    view.color = false;
+    char *mono = render(&view);
+    assert(!strcmp(plain, mono));
+    assert(strstr(colored, "\033[0;1;38;5;81m\"key\""));
+    assert(strstr(colored, "\033[0;38;5;252m\"synthetic\""));
+    assert(strstr(colored, "\033[0;1;38;5;221m\"[redacted]\""));
+    assert(strstr(colored, "\033[0;38;5;114m\"https://example.test/\""));
+    assert(strstr(colored, "\033[0;38;5;177m2"));
+    assert(strstr(colored, "\033[0;38;5;141mtrue"));
+    assert(strstr(colored, "\033[0;1;38;5;221mResult [REDACTED]"));
+    assert(strstr(colored, "\033[0;38;5;114mReady"));
+    assert(strstr(colored, "\033[0;1;38;5;177m[ /<>\\ ]  "));
+    assert(strstr(colored, "\033[0;38;5;141mSCOPE FIRST / INSPECT / EXTRACT"));
+    assert(strstr(colored, "\033[0;1;38;5;81m  5/5 Result"));
+    bounded(colored, 80, 24, true);
+    free(plain);
+    free(mono);
+    free(colored);
+
+    view.color = true;
+    view.redacted = false;
+    colored = render(&view);
+    assert(strstr(colored, "\033[0;1;38;5;203mResult [VALUES VISIBLE]"));
+    bounded(colored, 80, 24, true);
+    free(colored);
+
+    view.busy = true;
+    colored = render(&view);
+    assert(strstr(colored, "\033[0;1;38;5;221mWorking | "));
+    assert(strstr(colored, "\033[0;1;38;5;221m  [working...]"));
+    bounded(colored, 80, 24, true);
+    free(colored);
+
+    view.busy = false;
+    view.color = true;
+    view.screen = BS_TUI_URL;
+    view.url_input = "https://example.test/path";
+    colored = render(&view);
+    assert(strstr(colored, "\033[0;1;38;5;81mURL> "));
+    assert(strstr(colored, "\033[0;38;5;114mhttps://example.test/path"));
+    assert(strstr(colored, "\033[0;1;38;5;81m  3/5 URL"));
+    bounded(colored, 80, 24, true);
+    free(colored);
+    view.screen = BS_TUI_TABS;
+    view.help = true;
+    colored = render(&view);
+    assert(strstr(colored, "\033[0;1;38;5;81mh"));
+    assert(strstr(colored, "\033[0;1;38;5;81mh / Left"));
+    assert(strstr(colored, "\033[0;38;5;252mBack (discard extracted values)"));
+    assert(strstr(colored, "\033[0;2;38;5;245m            "));
+    assert(strstr(colored, "\033[0;1;38;5;221mValues are redacted until explicitly requested."));
+    assert(strstr(colored, "\033[0;2;38;5;245mSelected row is highlighted; dim text is secondary metadata."));
+    bounded(colored, 80, 24, true);
+    free(colored);
+}
+
 static void menus(void)
 {
     json_error_t error;
@@ -183,6 +279,7 @@ static void url_input(void)
 int main(void)
 {
     assert(setlocale(LC_ALL, "C.UTF-8") || setlocale(LC_ALL, "en_US.UTF-8"));
+    palette();
     menus();
     horizontal_results();
     url_input();
@@ -222,9 +319,18 @@ int main(void)
     view.selected = 51;
     view.color = true;
     s = render(&view);
-    assert(strstr(s, "> 51 | default | Title | https://example.test/"));
-    assert(strstr(s, "\033[1;38;5;141;48;5;53m"));
-    assert(!strstr(s, "> 0 | default"));
+    {
+        char *plain = strip_sgr(s);
+        assert(strstr(plain, "> 51 | default | Title | https://example.test/"));
+        assert(strstr(plain, "> 51"));
+        assert(!strstr(plain, "> 0 | default"));
+        free(plain);
+    }
+    assert(strstr(s, "\033[1;38;5;141;48;5;53m> "));
+    assert(strstr(s, "\033[0;1;38;5;213;48;5;53m51"));
+    assert(strstr(s, "\033[0;1;38;5;255;48;5;53mTitle"));
+    assert(strstr(s, "\033[0;38;5;114;48;5;53mhttps://example.test/"));
+    assert(strstr(s, "\033[0;1;38;5;213m50"));
     bounded(s, 80, 24, true);
     free(s);
 

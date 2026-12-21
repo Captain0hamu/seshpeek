@@ -27,6 +27,9 @@
 ![Real seshui interaction with synthetic data only](assets/demo/tui.gif)
 
 Values are hidden by default in the TUI. Press `?` for controls.
+A step indicator (Browser → Profile → Tabs → Item → Result) and a semantic color palette
+(ref / title / URL / value / warning) keep the screen readable; the selected row is highlighted.
+`--color never`, `NO_COLOR`, and `TERM=dumb` are respected.
 
 After cloning, try it without a real profile (Nix):
 

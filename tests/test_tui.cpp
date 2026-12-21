@@ -1157,6 +1157,43 @@ TEST(tui, long_cookie_value_horizontal_scroll_and_reset) {
     t->finish(0);
 }
 
+TEST(tui, semantic_color_palette_step_progress_and_never) {
+    TuiFixture f;
+    auto t = f.start();
+    f.tabs(*t);
+    CHECK_CONTAINS(t->raw, "\033[0;1;38;5;177m");
+    CHECK_CONTAINS(t->raw, "\033[0;38;5;141m");
+    CHECK_CONTAINS(t->raw, "\033[0;1;38;5;81m");
+    CHECK_CONTAINS(t->raw, "\033[0;1;38;5;213m");
+    CHECK_CONTAINS(t->raw, "\033[0;38;5;114m");
+    CHECK_CONTAINS(t->raw, "\033[0;1;38;5;221m");
+    CHECK_CONTAINS(t->screen(), "3/5 Tabs");
+    t->send("l");
+    f.actions(*t);
+    CHECK_CONTAINS(t->screen(), "4/5 Item");
+    t->send("l");
+    t->ready("Result [REDACTED]");
+    CHECK_CONTAINS(t->screen(), "5/5 Result");
+    CHECK_CONTAINS(t->raw, "\033[0;1;38;5;221m");
+    CHECK_CONTAINS(t->raw, "\033[0;38;5;240m");
+    CHECK_CONTAINS(t->raw, "\033[0;1;38;5;81m\"title\"");
+    CHECK_CONTAINS(t->raw, "\033[0;38;5;114m\"https://example.test/");
+    t->send("q");
+    t->finish(0);
+
+    RunResult help = run({binary_path(), "help", "tui"}, f.env, 8000);
+    CHECK_EQ(help.code, 0);
+    CHECK_CONTAINS(help.out, "Step indicator and semantic colors");
+    CHECK_CONTAINS(help.out, "NO_COLOR");
+
+    auto plain = f.start({"--color", "never"});
+    f.tabs(*plain);
+    CHECK(!std::regex_search(plain->raw, kSgr));
+    CHECK_CONTAINS(plain->screen(), "3/5 Tabs");
+    plain->send("q");
+    plain->finish(0);
+}
+
 TEST(tui, no_color_resize_and_narrow_quit) {
     TuiFixture f;
     Env env = f.env;

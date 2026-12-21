@@ -11,7 +11,59 @@ typedef struct {
     size_t length;
     unsigned cells, limit;
     bool clipped;
+    bool color;
+    bool selected;
+    bool styled;
 } tui_line;
+
+/* 256-color semantic palette shared with the CLI's information classes.
+ * Parameters only; set_style() adds the CSI wrapper and selected-row background.
+ * Base 16 names remain readable on 16-color and 256-color terminals alike. */
+#define S_BRAND "1;38;5;177"   /* brand / screen heading (bright magenta) */
+#define S_ACCENT "38;5;141"    /* tagline / divider (magenta) */
+#define S_HEAD "1;38;5;75"     /* help heading (bright blue) */
+#define S_LABEL "1;38;5;81"    /* field labels, JSON keys, key hints (bright cyan) */
+#define S_REF "1;38;5;213"     /* refs, ids, contexts, roles (bright magenta) */
+#define S_URL "38;5;114"       /* URLs, origins, paths, hosts (green) */
+#define S_TITLE "1;38;5;255"   /* titles and names (bright white) */
+#define S_VALUE "1;38;5;221"   /* secret values, tokens, warnings in values (yellow) */
+#define S_BUSY "1;38;5;221"    /* working indicator */
+#define S_OK "1;38;5;114"      /* idle / positive indicator */
+#define S_READY "38;5;114"     /* ready status text */
+#define S_WARN "1;38;5;221"    /* caution, redacted, canceled */
+#define S_ERR "1;38;5;203"     /* errors, values visible (red) */
+#define S_DIM "2;38;5;245"     /* secondary metadata, separators */
+#define S_TEXT "38;5;252"      /* ordinary result text */
+#define S_PUNCT "38;5;240"     /* JSON punctuation */
+#define S_NUM "38;5;177"       /* JSON numbers */
+#define S_LIT "38;5;141"       /* JSON true / false / null */
+#define S_SELECT "1;38;5;141;48;5;53"
+
+static void raw(tui_line *line, const char *s, size_t n)
+{
+    if (line->clipped)
+        return;
+    if (n >= sizeof line->text - line->length) {
+        line->clipped = true;
+        return;
+    }
+    memcpy(line->text + line->length, s, n);
+    line->length += n;
+}
+
+static void set_style(tui_line *line, const char *params)
+{
+    if (!line->color || !params)
+        return;
+    char sequence[64];
+    int count = line->selected
+                    ? snprintf(sequence, sizeof sequence, "\033[0;%s;48;5;53m", params)
+                    : snprintf(sequence, sizeof sequence, "\033[0;%sm", params);
+    if (count <= 0 || (size_t)count >= sizeof sequence)
+        return;
+    raw(line, sequence, (size_t)count);
+    line->styled = true;
+}
 
 static void bytes(tui_line *line, const char *s, size_t n, unsigned cells)
 {
@@ -79,35 +131,42 @@ static void text(tui_line *line, const char *s)
     }
 }
 
-static tui_line line_new(unsigned columns)
+static tui_line line_new(unsigned columns, bool color, bool selected)
 {
     /* Reserve one cell for a truncation marker, plus the terminal's right margin. */
-    tui_line line = {.limit = columns > 2 ? columns - 2 : 0};
+    tui_line line = {.limit = columns > 2 ? columns - 2 : 0,
+                     .color = color,
+                     .selected = selected};
     return line;
 }
 
-static void draw(FILE *out, unsigned row, tui_line *line, bool color, bool selected)
+static void draw(FILE *out, unsigned row, tui_line *line)
 {
     fprintf(out, "\033[%u;1H", row);
-    if (color)
-        fputs(selected ? "\033[1;38;5;141;48;5;53m" : "\033[1;38;5;135m", out);
+    bool base = line->color && line->selected;
+    if (base)
+        fputs("\033[" S_SELECT "m", out);
     fwrite(line->text, 1, line->length, out);
     if (line->clipped)
         fputc('~', out);
-    if (color)
+    if (line->color && (base || line->styled))
         fputs("\033[0m", out);
 }
 
-static void label(FILE *out, unsigned row, unsigned columns, const char *s, bool color)
+static void label(FILE *out, unsigned row, unsigned columns, const char *s, bool color,
+                  const char *style)
 {
-    tui_line line = line_new(columns);
+    tui_line line = line_new(columns, color, false);
+    set_style(&line, style);
     text(&line, s);
-    draw(out, row, &line, color, false);
+    draw(out, row, &line);
 }
 
-static void field(tui_line *line, json_t *record, const char *key)
+static void field(tui_line *line, json_t *record, const char *key, const char *style)
 {
     json_t *value = json_object_get(record, key);
+    bool present = json_is_string(value) || json_is_integer(value);
+    set_style(line, present ? style : S_DIM);
     if (json_is_string(value)) {
         size_t length = json_string_length(value);
         text_n(line, json_string_value(value), length < 4096 ? length : 4096);
@@ -121,33 +180,234 @@ static void field(tui_line *line, json_t *record, const char *key)
         text(line, "-");
 }
 
+static void separator(tui_line *line)
+{
+    set_style(line, S_DIM);
+    text(line, " | ");
+}
+
 static void record_line(tui_line *line, const bs_tui_view *view, json_t *record, size_t index)
 {
-    text(line, index == view->selected ? "> " : "  ");
+    if (index == view->selected)
+        text(line, "> ");
+    else {
+        set_style(line, S_DIM);
+        text(line, "  ");
+    }
     if (view->screen == BS_TUI_TABS) {
-        field(line, record, json_object_get(record, "ref") ? "ref" : "id");
-        text(line, " | ");
-        field(line, record, "context");
-        text(line, " | ");
-        field(line, record, "title");
-        text(line, " | ");
-        field(line, record, "url");
+        field(line, record, json_object_get(record, "ref") ? "ref" : "id", S_REF);
+        separator(line);
+        field(line, record, "context", S_REF);
+        separator(line);
+        field(line, record, "title", S_TITLE);
+        separator(line);
+        field(line, record, "url", S_URL);
     } else {
-        field(line, record, "id");
-        text(line, " | ");
+        field(line, record, "id", S_REF);
+        separator(line);
         if (json_object_get(record, "name")) {
-            field(line, record, "name");
-            text(line, " | ");
+            field(line, record, "name", S_TITLE);
+            separator(line);
             field(line, record,
                   view->screen != BS_TUI_PROFILES && json_object_get(record, "description")
                       ? "description"
-                      : "path");
+                      : "path",
+                  view->screen != BS_TUI_PROFILES && json_object_get(record, "description")
+                      ? S_DIM
+                      : S_URL);
         } else {
-            field(line, record, "browser");
-            text(line, " | ");
-            field(line, record, "source");
+            field(line, record, "browser", S_REF);
+            separator(line);
+            field(line, record, "source", S_DIM);
         }
     }
+}
+
+static bool contains(const char *text, const char *needle)
+{
+    return strstr(text, needle) != NULL;
+}
+
+static const char *json_value_style(const char *key)
+{
+    if (contains(key, "value") || contains(key, "password") || contains(key, "secret") ||
+        contains(key, "token") || contains(key, "encrypted") || contains(key, "authorization") ||
+        contains(key, "credential"))
+        return S_VALUE;
+    if (contains(key, "url") || contains(key, "origin") || contains(key, "domain") ||
+        contains(key, "path") || contains(key, "host") || contains(key, "profile"))
+        return S_URL;
+    if (contains(key, "warning") || contains(key, "validation") || contains(key, "stale") ||
+        contains(key, "limitation") || contains(key, "error"))
+        return S_WARN;
+    if (contains(key, "title") || contains(key, "name"))
+        return S_TITLE;
+    if (!strcmp(key, "context") || !strcmp(key, "role") || !strcmp(key, "ref") ||
+        !strcmp(key, "id") || !strcmp(key, "source") || !strcmp(key, "browser") ||
+        !strcmp(key, "backend") || !strcmp(key, "record_kind") || !strcmp(key, "status"))
+        return S_REF;
+    return S_TEXT;
+}
+
+/* Color JSON-like result text without changing a single printable byte. When
+ * color is disabled the concatenated output is identical to text_n(). */
+static void json_text(tui_line *line, const char *s, size_t length)
+{
+    size_t i = 0;
+    char key[64] = {0};
+    bool have_key = false;
+    while (i < length && !line->clipped) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"') {
+            size_t start = i++;
+            while (i < length) {
+                if (s[i] == '\\' && i + 1 < length) {
+                    i += 2;
+                    continue;
+                }
+                if (s[i] == '"') {
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            size_t n = i - start;
+            size_t j = i;
+            while (j < length && s[j] == ' ')
+                ++j;
+            if (j < length && s[j] == ':') {
+                set_style(line, S_LABEL);
+                text_n(line, s + start, n);
+                size_t k = 0;
+                for (size_t p = start + 1; p + 1 < i && k + 1 < sizeof key; ++p) {
+                    unsigned char ch = (unsigned char)s[p];
+                    if (ch == '\\' && p + 2 < i) {
+                        ++p;
+                        ch = (unsigned char)s[p];
+                    }
+                    key[k++] = (char)((ch >= 'A' && ch <= 'Z') ? ch + 32 : ch);
+                }
+                key[k] = 0;
+                have_key = true;
+            } else {
+                bool redacted = n == 12 && memcmp(s + start + 1, "[redacted]", 10) == 0;
+                const char *style = S_TEXT;
+                if (redacted)
+                    style = S_VALUE;
+                else if (have_key)
+                    style = json_value_style(key);
+                else if (n > 8 && memcmp(s + start + 1, "https://", 8) == 0)
+                    style = S_URL;
+                else if (n > 7 && memcmp(s + start + 1, "http://", 7) == 0)
+                    style = S_URL;
+                set_style(line, style);
+                text_n(line, s + start, n);
+            }
+            continue;
+        }
+        if (c == ':' || c == ',' || c == '{' || c == '}' || c == '[' || c == ']') {
+            set_style(line, S_PUNCT);
+            bytes(line, s + i, 1, 1);
+            ++i;
+            if (c == ',' || c == '}' || c == ']')
+                have_key = false;
+            continue;
+        }
+        if (c == ' ') {
+            bytes(line, s + i, 1, 1);
+            ++i;
+            continue;
+        }
+        if (c == '-' || (c >= '0' && c <= '9')) {
+            size_t start = i++;
+            while (i < length) {
+                unsigned char d = (unsigned char)s[i];
+                if ((d >= '0' && d <= '9') || d == '.' || d == 'e' || d == 'E' || d == '+' ||
+                    d == '-')
+                    ++i;
+                else
+                    break;
+            }
+            set_style(line, S_NUM);
+            text_n(line, s + start, i - start);
+            continue;
+        }
+        if (c >= 'a' && c <= 'z') {
+            size_t start = i;
+            while (i < length && s[i] >= 'a' && s[i] <= 'z')
+                ++i;
+            size_t n = i - start;
+            bool literal = (n == 4 && !memcmp(s + start, "true", 4)) ||
+                           (n == 5 && !memcmp(s + start, "false", 5)) ||
+                           (n == 4 && !memcmp(s + start, "null", 4));
+            set_style(line, literal ? S_LIT : S_TEXT);
+            text_n(line, s + start, n);
+            continue;
+        }
+        /* Controls, UTF-8 and other bytes: let text_n escape or measure them. */
+        size_t start = i++;
+        while (i < length) {
+            unsigned char d = (unsigned char)s[i];
+            if (d == '"' || d == ':' || d == ',' || d == '{' || d == '}' || d == '[' || d == ']' ||
+                d == ' ' || (d >= '0' && d <= '9') || (d >= 'a' && d <= 'z') || d == '-' || d == '+')
+                break;
+            ++i;
+        }
+        set_style(line, S_TEXT);
+        text_n(line, s + start, i - start);
+    }
+}
+
+static const char *status_style(bool busy, const char *status)
+{
+    if (busy)
+        return S_BUSY;
+    if (!status)
+        return S_READY;
+    if (contains(status, "VALUES VISIBLE"))
+        return S_ERR;
+    if (contains(status, "failed") || contains(status, "invalid") || contains(status, "Invalid") ||
+        contains(status, "Cannot") || contains(status, "cannot") || contains(status, "too large") ||
+        contains(status, "exceeded") || contains(status, "unsupported") ||
+        contains(status, "Unsupported") || contains(status, "disabled") ||
+        contains(status, "incomplete") || contains(status, "has no") || contains(status, "No "))
+        return S_ERR;
+    if (contains(status, "Redacted result") || contains(status, "Canceled") ||
+        contains(status, "canceled") || contains(status, "discarded") ||
+        contains(status, "Use s or c") || contains(status, "Select a"))
+        return S_WARN;
+    if (contains(status, "Loading") || contains(status, "Reading"))
+        return S_BUSY;
+    return S_READY;
+}
+
+static void hint_line(FILE *out, unsigned row, unsigned columns, const char *s, bool color)
+{
+    tui_line line = line_new(columns, color, false);
+    const char *p = s;
+    bool first = true;
+    while (*p) {
+        const char *end = strstr(p, " | ");
+        size_t length = end ? (size_t)(end - p) : strlen(p);
+        if (!first) {
+            set_style(&line, S_PUNCT);
+            text(&line, " | ");
+        }
+        first = false;
+        size_t key = 0;
+        while (key < length && p[key] != ' ')
+            ++key;
+        set_style(&line, S_LABEL);
+        text_n(&line, p, key);
+        if (key < length) {
+            set_style(&line, S_TEXT);
+            text_n(&line, p + key, length - key);
+        }
+        if (!end)
+            break;
+        p = end + 3;
+    }
+    draw(out, row, &line);
 }
 
 void bs_tui_render(FILE *out, const bs_tui_view *view)
@@ -164,15 +424,17 @@ void bs_tui_render(FILE *out, const bs_tui_view *view)
         return;
     }
     if (columns < 60 || rows < 16) {
-        label(out, 1, columns, view->screen == BS_TUI_URL
-                                  ? "Ctrl-C quit | Resize to at least 60x16"
-                                  : "q quit | Resize to at least 60x16", view->color);
+        label(out, 1, columns,
+              view->screen == BS_TUI_URL ? "Ctrl-C quit | Resize to at least 60x16"
+                                          : "q quit | Resize to at least 60x16",
+              view->color, S_WARN);
         if (rows > 1)
-            label(out, 2, columns, BS_APP_NAME " TUI: terminal too small", false);
+            label(out, 2, columns, BS_APP_NAME " TUI: terminal too small", view->color, S_ERR);
         return;
     }
-    tui_line line = line_new(columns);
+    tui_line line = line_new(columns, view->color, false);
     /* The approved eye/stencil source is assets/brand/title.txt, not an SVG dump. */
+    set_style(&line, S_BRAND);
     if (view->nerd_font) {
         text(&line, "[ ");
         /* Explicit opt-in glyph is one cell by Nerd Font convention. */
@@ -180,18 +442,37 @@ void bs_tui_render(FILE *out, const bs_tui_view *view)
         text(&line, " ]  ");
     } else
         text(&line, "[ /<>\\ ]  ");
-    text(&line, BS_APP_NAME "  >_");
-    draw(out, 1, &line, view->color, false);
-    label(out, 2, columns, "SCOPE FIRST / INSPECT / EXTRACT", false);
-    line = line_new(columns);
+    set_style(&line, S_TITLE);
+    text(&line, BS_APP_NAME);
+    set_style(&line, S_OK);
+    text(&line, "  >_");
+    draw(out, 1, &line);
+    line = line_new(columns, view->color, false);
+    set_style(&line, S_ACCENT);
+    text(&line, "SCOPE FIRST / INSPECT / EXTRACT");
+    const char *step = view->screen == BS_TUI_BROWSERS   ? "  1/5 Browser"
+                        : view->screen == BS_TUI_PROFILES ? "  2/5 Profile"
+                        : view->screen == BS_TUI_TABS     ? "  3/5 Tabs"
+                        : view->screen == BS_TUI_ACTIONS  ? "  4/5 Item"
+                        : view->screen == BS_TUI_URL      ? "  3/5 URL"
+                                                           : "  5/5 Result";
+    set_style(&line, S_LABEL);
+    text(&line, step);
+    draw(out, 2, &line);
+    line = line_new(columns, view->color, false);
+    set_style(&line, S_LABEL);
     text(&line, "Browser: ");
+    set_style(&line, S_TITLE);
     text(&line, view->browser ? view->browser : "unknown");
+    set_style(&line, view->busy ? S_BUSY : S_OK);
     text(&line, view->busy ? "  [working...]" : "  [idle]");
-    draw(out, 3, &line, false, false);
-    line = line_new(columns);
+    draw(out, 3, &line);
+    line = line_new(columns, view->color, false);
+    set_style(&line, S_LABEL);
     text(&line, "Scope: ");
+    set_style(&line, view->scope && *view->scope ? S_URL : S_DIM);
     text(&line, view->scope ? view->scope : "not selected");
-    draw(out, 4, &line, false, false);
+    draw(out, 4, &line);
     const char *heading = view->screen == BS_TUI_BROWSERS   ? "Choose a browser"
                           : view->screen == BS_TUI_PROFILES ? "Profiles / managed instances"
                           : view->screen == BS_TUI_TABS     ? "Tabs: ref / context / title / URL"
@@ -199,29 +480,98 @@ void bs_tui_render(FILE *out, const bs_tui_view *view)
                           : view->screen == BS_TUI_URL      ? "Enter URL scope"
                           : view->redacted                  ? "Result [REDACTED]"
                                                             : "Result [VALUES VISIBLE]";
-    label(out, 5, columns, view->help ? "Help / key bindings" : heading, view->color);
-    label(out, 6, columns, "----------------------------------------------------------", false);
+    const char *heading_style =
+        view->help                    ? S_HEAD
+        : view->screen == BS_TUI_URL ? S_LABEL
+        : view->screen == BS_TUI_RESULT
+            ? (view->redacted ? S_WARN : S_ERR)
+            : S_BRAND;
+    label(out, 5, columns, view->help ? "Help / key bindings" : heading, view->color,
+          heading_style);
+    label(out, 6, columns, "----------------------------------------------------------",
+          view->color, S_ACCENT);
     unsigned capacity = rows - 10;
     if (view->help) {
         static const char *const help[] = {
-            "h / Left          Back (discard extracted values)",
-            "j / Down | k / Up Move down / up / scroll result",
+            "h / Left            Back (discard extracted values)",
+            "j / Down | k / Up   Move down / up / scroll result",
             "[/] horizontal | 0 reset (result only)",
-            "l / Right / Enter Select / extraction items / details",
+            "l / Right / Enter   Select / extraction items / details",
             "b browser (clear scope/values) | e extraction items",
             "r refresh | ? close help | q quit",
             "s session | c cookies | v values (result only)",
             "Values are redacted until explicitly requested.",
-            "Extraction is not server authentication; no HTTP sent."};
-        for (unsigned i = 0; i < capacity && i < sizeof help / sizeof help[0]; ++i)
-            label(out, 7 + i, columns, help[i], false);
+            "Extraction is not server authentication; no HTTP sent.",
+            "Colors: ref magenta | title white | URL green | value yellow | warning red",
+            "Selected row is highlighted; dim text is secondary metadata."};
+        for (unsigned i = 0; i < capacity && i < sizeof help / sizeof help[0]; ++i) {
+            if (i >= 7) {
+                label(out, 7 + i, columns, help[i], view->color, i < 9 ? S_WARN : S_DIM);
+                continue;
+            }
+            tui_line help_line = line_new(columns, view->color, false);
+            const char *segment = help[i];
+            bool first = true;
+            while (*segment) {
+                const char *bar = strstr(segment, " | ");
+                size_t length = bar ? (size_t)(bar - segment) : strlen(segment);
+                if (!first) {
+                    set_style(&help_line, S_PUNCT);
+                    text(&help_line, " | ");
+                }
+                first = false;
+                size_t key = 0, gap = 0;
+                const char *double_space = NULL;
+                for (size_t j = 1; j + 1 < length; ++j)
+                    if (segment[j] == ' ' && segment[j + 1] == ' ') {
+                        double_space = segment + j;
+                        break;
+                    }
+                if (double_space) {
+                    key = (size_t)(double_space - segment);
+                    while (key + gap < length && segment[key + gap] == ' ')
+                        ++gap;
+                } else {
+                    const char *slash = NULL;
+                    for (size_t j = 0; j + 2 < length; ++j)
+                        if (segment[j] == ' ' && segment[j + 1] == '/' && segment[j + 2] == ' ') {
+                            slash = segment + j;
+                            break;
+                        }
+                    if (slash) {
+                        key = length;
+                    } else {
+                        while (key < length && segment[key] != ' ')
+                            ++key;
+                    }
+                }
+                set_style(&help_line, S_LABEL);
+                text_n(&help_line, segment, key);
+                if (gap) {
+                    set_style(&help_line, S_DIM);
+                    text_n(&help_line, segment + key, gap);
+                }
+                if (key + gap < length) {
+                    set_style(&help_line, S_TEXT);
+                    text_n(&help_line, segment + key + gap, length - key - gap);
+                }
+                if (!bar)
+                    break;
+                segment = bar + 3;
+            }
+            draw(out, 7 + i, &help_line);
+        }
     } else if (view->screen == BS_TUI_URL) {
-        line = line_new(columns);
+        line = line_new(columns, view->color, false);
+        set_style(&line, S_LABEL);
         text(&line, "URL> ");
+        set_style(&line, S_URL);
         text(&line, view->url_input ? view->url_input : "");
-        draw(out, 7, &line, false, false);
-        label(out, 8, columns, "HTTP/HTTPS only; saved Chrome tabs are not read.", false);
-        label(out, 9, columns, "q/h/b and other printable keys enter text, not commands.", false);
+        draw(out, 7, &line);
+        label(out, 8, columns, "HTTP/HTTPS only; saved Chrome tabs are not read.", view->color,
+              S_DIM);
+        label(out, 9, columns, "q/h/b and other printable keys enter text, not commands.",
+              view->color, S_DIM);
     } else if (view->screen == BS_TUI_RESULT) {
         const char *cursor = view->result ? view->result
                                          : "No result. Use e to choose an extraction item.";
@@ -234,14 +584,25 @@ void bs_tui_render(FILE *out, const bs_tui_view *view)
             size_t length = end ? (size_t)(end - cursor) : strlen(cursor);
             size_t offset = view->result_column < length ? view->result_column : length;
             length -= offset;
-            line = line_new(columns);
-            if (view->result_column)
+            line = line_new(columns, view->color, false);
+            if (view->result_column) {
+                set_style(&line, S_DIM);
                 text(&line, "< ");
-            text_n(&line, cursor + offset, length < 4096 ? length : 4096);
+            }
+            size_t shown = length < 4096 ? length : 4096;
+            if (view->result) {
+                if (shown) {
+                    set_style(&line, S_TEXT);
+                    json_text(&line, cursor + offset, shown);
+                }
+            } else {
+                set_style(&line, S_WARN);
+                text_n(&line, cursor + offset, shown);
+            }
             /* A line delimiter is layout, never user-controlled terminal output. */
             if (length > 4096)
                 line.clipped = true;
-            draw(out, 7 + i, &line, false, false);
+            draw(out, 7 + i, &line);
             if (!end)
                 break;
             cursor = end + 1;
@@ -250,26 +611,37 @@ void bs_tui_render(FILE *out, const bs_tui_view *view)
         size_t count = json_array_size(view->records);
         if (!count)
             label(out, 7, columns,
-                  view->busy ? "Loading metadata..." : "No records. r refresh | h back", false);
+                  view->busy ? "Loading metadata..." : "No records. r refresh | h back",
+                  view->color, view->busy ? S_BUSY : S_DIM);
         for (unsigned i = 0; i < capacity && view->first < count && i < count - view->first; ++i) {
             size_t index = view->first + i;
-            line = line_new(columns);
+            line = line_new(columns, view->color, index == view->selected);
             record_line(&line, view, json_array_get(view->records, index), index);
-            draw(out, 7 + i, &line, view->color && index == view->selected, true);
+            draw(out, 7 + i, &line);
         }
     }
-    line = line_new(columns);
-    text(&line, view->busy ? "Working | " : "Status: ");
-    text(&line, view->status ? view->status : "Ready");
-    draw(out, rows - 3, &line, false, false);
-    label(out, rows - 2, columns,
-          view->screen == BS_TUI_URL ? "Enter validate | Esc cancel | Ctrl-C/D quit"
-                                    : "h back | j/k move | l/Enter select | ? help | q quit", false);
+    line = line_new(columns, view->color, false);
+    if (view->busy) {
+        set_style(&line, S_BUSY);
+        text(&line, "Working | ");
+    } else {
+        set_style(&line, S_LABEL);
+        text(&line, "Status: ");
+    }
+    const char *status = view->status ? view->status : "Ready";
+    set_style(&line, status_style(view->busy, view->status));
+    text(&line, status);
+    draw(out, rows - 3, &line);
+    hint_line(out, rows - 2, columns,
+              view->screen == BS_TUI_URL ? "Enter validate | Esc cancel | Ctrl-C/D quit"
+                                          : "h back | j/k move | l/Enter select | ? help | q quit",
+              view->color);
     const char *footer = view->screen == BS_TUI_URL
                              ? "Backspace delete | Ctrl-U clear | 4096 bytes maximum"
                          : view->screen == BS_TUI_RESULT
                              ? "[/] horizontal | 0 reset | b browser | e items | u URL | v values"
                              : "u URL | b browser | e items | s session | c cookies | r refresh";
-    label(out, rows - 1, columns, footer, false);
-    label(out, rows, columns, "Candidates only; extraction is not authentication.", false);
+    hint_line(out, rows - 1, columns, footer, view->color);
+    label(out, rows, columns, "Candidates only; extraction is not authentication.", view->color,
+          S_WARN);
 }

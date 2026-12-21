@@ -3,24 +3,37 @@
   "mode": "cli",
   "generator_version": 1,
   "python_version": "3.14.10",
-  "binary_version": "seshpeek 0.5.3",
+  "binary_version": "seshpeek 0.6.2",
   "source": {
     "available": true,
-    "commit": "a5209e0167a52b3439db15229e60f923931a5774",
+    "commit": "3d0ee584167db28de6bb5ad30221bfa3f601b1b4",
     "dirty": true,
     "status": [
-      " M ARCHITECTURE.md",
-      " M assets/demo/README.md"
+      " M BUILDING.md",
+      " M README.en.md",
+      " M README.md",
+      " M assets/demo/cli.gif",
+      " M assets/demo/cli.json",
+      " M assets/demo/tui.gif",
+      " M assets/demo/tui.json",
+      " M docs/DARWIN_EXPERIMENTAL.ja.md",
+      " M docs/INSTALL.ja.md",
+      " M include/bsess_brand.h",
+      " M release.json",
+      " M src/main.c",
+      " M src/tui_render.c",
+      " M tests/test_tui.cpp",
+      " M tests/test_tui_render.c"
     ],
-    "tracked_diff_sha256": "9a46879c488ab4be0e961cd37794a80a93b956f6deca5654a515610f7eceaad9",
+    "tracked_diff_sha256": "e269c985e624c3401045d7454d8da6cec0d7baf745477029b6f5d2fab94c9d14",
     "scope": "Local CMake source tree at recording; not a public binary identity claim"
   },
   "fixture": "synthetic Firefox; .test only; DUMMY/TEST values",
   "fixture_version": 1,
   "fixture_payload_sha256": "0914ad60937da938a0fb1209904c19df5eef81ee5644e34ba64f0ad0c6eef137",
-  "generator_sha256": "2ac6f70c87e1e60da7d13d666c8fa9b3e613c13edeb5046eeecbd3bf7c11e8e5",
-  "binary_sha256": "15b1337ced1c2b0257e3ec337c11ff854f9d7f40fd26c6ea8a69cd96544703aa",
-  "gif_sha256": "e9340449d95daadd7b25095eb4285f0ee9f3abd897f9da451ec7b12aedd1c75f",
+  "generator_sha256": "b94f3ef56b6097870ba92588d1ac177ab2984273768a82f9e23a15e11c866cbb",
+  "binary_sha256": "ce6eac1222bc82e23187135f74c14d62a12b0eefc790332f517a4c3e03fd64af",
+  "gif_sha256": "67a9eea9f1b9b8bd074e5a8e2a638de067f41730553acd8cb1cf01790df85a89",
   "font_file": "/nix/store/nq6mpmxaqgkr374a3sxhlf1h9jsy2rgh-dejavu-fonts-2.37/share/fonts/truetype/DejaVuSansMono.ttf",
   "font_sha256": "9d9bfebceb1c3f6f4ad383ded568a6926086208f43f7f92f92f7e93a1383fa38",
   "dependencies": {
@@ -42,8 +55,8 @@
       ],
       "exit_code": 0,
       "keys_hex": "",
-      "pty_bytes_sha256": "7306a2d87ee368dccfbd4e8fd8b0d7a86be339f405357d45b54d67a729f25220",
-      "output_rows": 25,
+      "pty_bytes_sha256": "c5555dbf466f5eac3f1926ad650b811276c4b43b1976d9fc5266fdf566e44f7d",
+      "output_rows": 10,
       "pages": 1
     },
     {
@@ -66,9 +79,9 @@
       ],
       "exit_code": 0,
       "keys_hex": "",
-      "pty_bytes_sha256": "81fef33531abb7a2904bcd9861bc8320366c185f59a29ac424bf745511b1cf4f",
-      "output_rows": 78,
-      "pages": 3
+      "pty_bytes_sha256": "98f8c679773e2f6cc62231156ffa52796af74ff5fc6df2f7eeb23056f0e5c746",
+      "output_rows": 37,
+      "pages": 2
     }
   ],
   "frames": [
@@ -76,7 +89,7 @@
       "command_index": 0,
       "page": 1,
       "duration_ms": 3500,
-      "screen_sha256": "0b7847e9fdbfa4a14dc2762add1ed9c5b53a17813d9a79ac74f6625cbc2d3dc3"
+      "screen_sha256": "544085005e97b7217ae77abd4a7e3a18089ec2696707877421d1fb1cf6aea834"
     },
     {
       "command_index": 1,
@@ -88,19 +101,13 @@
       "command_index": 2,
       "page": 1,
       "duration_ms": 3700,
-      "screen_sha256": "30d6d0af760f8a04af27d23d8ec971069e6cf453125668a431a467e0255e9817"
+      "screen_sha256": "c4f98ccdf88a3b127a2bb03a09184c2c63215daa3940b174b6349d5e9306bde9"
     },
     {
       "command_index": 2,
       "page": 2,
       "duration_ms": 3700,
-      "screen_sha256": "db42b1042f14b4ee2242470728864e402a0c5236272f0e1ebc92d4b09a74f643"
-    },
-    {
-      "command_index": 2,
-      "page": 3,
-      "duration_ms": 3700,
-      "screen_sha256": "806c0588f5ec272b021ac9671e015c9f69c2315c6583d6b010beb5851f03150a"
+      "screen_sha256": "40bbee0fe990b496916fd6a9b57eb32f3a8e15f54fe7b1c3fb08c194f0434ccd"
     }
   ],
   "presentation": "Scripted command labels and pagination; actual per-process PTY output only",

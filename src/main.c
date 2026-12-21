@@ -113,6 +113,8 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
             "quit.\n"
             "Values start redacted. --redact locks redaction; v cannot override it.\n"
             "[/] scroll long result lines horizontally; 0 resets the horizontal position.\n"
+            "Step indicator and semantic colors distinguish ref/title/URL/value/warning;\n"
+            "selected row is highlighted. --color never, NO_COLOR and TERM=dumb disable SGR.\n"
             "No implicit browser launch or result saving.\n"
             "Optional Nerd Font eye: SESHPEEK_TUI_NERD_FONT=1 (ASCII by default).\n",
             color);

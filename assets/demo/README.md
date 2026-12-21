@@ -8,12 +8,10 @@ pyte で解釈して Pillow で描画したもの。UI のモックや架空の�
 
 ## 実測した対象
 
-- 2026-12-12、Linux/NixOS x86_64、native C17 Release build。
-- Source: `7249008e544e9e7bf50f201c342e4b4da6844cb6` ベースの作業 tree
-  （進行中の typed-session / CMake 差分を含む）、実行結果 `seshpeek 0.5.1`。
-  公開前 candidate の実測であり、公開 v0.5.0 / 別 OS の映像ではない。
+- 2026-12-21、Linux/NixOS x86_64、native C17 Release build（`seshpeek 0.6.2`）。
+- Source: main `3d0ee58` ベースの作業 tree（semantic TUI palette / step indicator 差分を含む）。
   録画 build の binary hash は `tui.json` に記録。配布 binary との byte 同一性は主張しない。
-- Generator/tests: verification commit `ab3f638` の `tools/demo.py` / `tests/test_demo.py`。
+- Generator/tests: verification commit `7473b0a` の `tools/demo.py` / `tests/test_demo.py`。
 - nixpkgs: `e713fda5ec9fad59317d86214b1ee646a11896ea`（source の flake.lock）。
   Python 3.14.10 / pyte 0.8.2 / Pillow 13.0.0 / DejaVu Sans Mono 2.37。
 - 106 列 × 32 行、1096 × 708 pixels、11 frames、15.2 秒でループ。
@@ -22,6 +20,8 @@ pyte で解釈して Pillow で描画したもの。UI のモックや架空の�
 - `j` → `k` → Enter → `j` → Enter → `j` × 26 → `h` → `h` → `?` → `?` → `q`。
   最終 `q` は録画後の終了確認。各 frame は固定 sleep ではなく画面の完了条件で取得し、
   再生時の滞在時間は JSON に固定している。
+- 画面上部に工程（Browser → Profile → Tabs → Item → Result）を表示し、
+  ref / title / URL / value / warning を意味別の色で区別する。選択行は背景色で強調する。
 
 タブ・Cookie は一時領域に新規作成した SQLite / mozLZ4 fixture のみ。
 URL は `studio.test` / `docs.test` / `shop.test`、値は `DUMMY-*` / `TEST-*`。
@@ -34,7 +34,7 @@ HTTP、browser 起動、実 profile の検査、認証成功の検証は行っ�
 初期 CLI の合成 tab 一致、PTY 内に全 dummy 値がないこと、伏せ字の `sessionid`、
 正常終了と terminal attributes の復元を生成時に確認する。
 verification の `test_demo.py` は実 PTY/GIF、interactive の `q` / SIGTERM 終了を含む
-5 tests が成功した。raw PTY bytes や一時 profile は公開・保存しない。
+11 tests が成功した。raw PTY bytes や一時 profile は公開・保存しない。
 
 ## 再生成
 
@@ -77,9 +77,9 @@ interactive generator 自体は Python 標準 library のみ。終了・捕捉�
 HTTP・実 browser・実 profile・認証検証は使わない。全 command の正常終了、既知の
 tab / URL 一致、candidate の role / provenance / 伏せ字、dummy 値の不在を検査する。
 
-Linux/NixOS x86_64 の通常 CMake Release build（`seshpeek 0.5.3`）で収録。
-106 列 × 32 行、1096 × 708 pixels、5 frames、16.9 秒。
+Linux/NixOS x86_64 の通常 CMake Release build（`seshpeek 0.6.2`）で収録。
+106 列 × 32 行、1096 × 708 pixels、4 frames、13.2 秒。
 [`cli.json`](cli.json) に録画時の source commit / dirty 差分 hash、実 binary / generator /
 font / 合成 payload / command 出力 / screen / GIF の hash、依存 version と表示時間を記録する。
 配布 binary との byte 同一性や timing を含む bit-for-bit 再現性は主張しない。
-profile は終了時に削除し、raw PTY log は保存しない。既存 TUI 5 件を含むデモ tests 10 件が成功。
+profile は終了時に削除し、raw PTY log は保存しない。`test_demo.py` 11 tests が成功。

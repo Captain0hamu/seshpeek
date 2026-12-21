@@ -2,9 +2,9 @@
   "schema": 1,
   "fixture": "synthetic Firefox; .test only; DUMMY/TEST values",
   "fixture_payload_sha256": "0914ad60937da938a0fb1209904c19df5eef81ee5644e34ba64f0ad0c6eef137",
-  "generator_sha256": "0ae5c352a6dd0e830827e69334ff922699e23ae2303d49cb49033a63c614ea79",
-  "binary_sha256": "caa13856a213c98927bac895e577970a7e94f5a48b23bc4a27b72d9a53884bfe",
-  "gif_sha256": "7d9a4360490bfb4f1e1c3bc2316a347b7b04ef75b107d0b282b0445c435fab66",
+  "generator_sha256": "b94f3ef56b6097870ba92588d1ac177ab2984273768a82f9e23a15e11c866cbb",
+  "binary_sha256": "ce6eac1222bc82e23187135f74c14d62a12b0eefc790332f517a4c3e03fd64af",
+  "gif_sha256": "1de05ce15d4a045cbaca770488a254362a3b33fc76e0021a32fb23c1cb03d20c",
   "font_file": "/nix/store/nq6mpmxaqgkr374a3sxhlf1h9jsy2rgh-dejavu-fonts-2.37/share/fonts/truetype/DejaVuSansMono.ttf",
   "font_sha256": "9d9bfebceb1c3f6f4ad383ded568a6926086208f43f7f92f92f7e93a1383fa38",
   "columns": 106,
@@ -18,7 +18,7 @@
     "pyte": "0.8.2",
     "Pillow": "13.0.0"
   },
-  "pty_bytes_sha256": "d04545d29f24a15922febab21b579c2aba0f67b11f0593cd6d8f6fb607dc47d4",
+  "pty_bytes_sha256": "9324a466f92dd4d4f465a16ad98ee31ec68fd07011ad5d6a57ce98f3c4b09dc9",
   "redaction": "--redact; dummy values absent from PTY bytes",
   "command": [
     "seshpeek",
@@ -38,77 +38,77 @@
       "acknowledgement": "Tabs:",
       "selected": "Project dashboard",
       "duration_ms": 1700,
-      "screen_sha256": "d9cd86b738c26f6178e0642af16b365a31695fddc812083b20871d751d4dd2ac"
+      "screen_sha256": "9047595e26e4ace646ab9705d176941bc37af772780aa4b65fcd110aeba4f328"
     },
     {
       "keys_hex": "6a",
       "acknowledgement": "Tabs:",
       "selected": "Developer guide",
       "duration_ms": 900,
-      "screen_sha256": "a517b361edd922d5af733445bbd6fc99bf18ed87a96d889559f08328bc49b551"
+      "screen_sha256": "eca641ace4c0a16be6c934bec4d3a9a89c4e64bbc44c0530378512f924d19af5"
     },
     {
       "keys_hex": "6b",
       "acknowledgement": "Tabs:",
       "selected": "Project dashboard",
       "duration_ms": 800,
-      "screen_sha256": "d9cd86b738c26f6178e0642af16b365a31695fddc812083b20871d751d4dd2ac"
+      "screen_sha256": "9047595e26e4ace646ab9705d176941bc37af772780aa4b65fcd110aeba4f328"
     },
     {
       "keys_hex": "0d",
       "acknowledgement": "Choose extraction item",
       "selected": null,
       "duration_ms": 1300,
-      "screen_sha256": "e34fd77c14a485fb51a7e36762d07021c33276eed2aa1fddb9e7ec595b12fdda"
+      "screen_sha256": "c80d3fecf2c4b12bdccf09dd2552303d2d38df0f6a1882f70de1892f5d3e8742"
     },
     {
       "keys_hex": "6a",
       "acknowledgement": "Choose extraction item",
       "selected": "Session candidates",
       "duration_ms": 1000,
-      "screen_sha256": "af60f720da907d34c0ed124cc5f65454ae63350b5d16b2507d6d6e85cdeeaed2"
+      "screen_sha256": "280757c4ae4d0ddbd367152f397b42036926f4cb9bce9f59a84d58bfb773d7f0"
     },
     {
       "keys_hex": "0d",
       "acknowledgement": "Result [REDACTED]",
       "selected": null,
       "duration_ms": 2000,
-      "screen_sha256": "7a13a76914df50ea0ed9ede0d78f6e8c4a8a11371e7ee711977d515857b46be9"
+      "screen_sha256": "abce97f2c903fe929e7860b09a2aba883b7e35fa6223764fdd878a3babbe137f"
     },
     {
-      "keys_hex": "6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
+      "keys_hex": "6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
       "acknowledgement": "Result [REDACTED]",
       "selected": null,
       "duration_ms": 2400,
-      "screen_sha256": "bc3228a9033d9d46e9e0ba5b35a887e684d31bef7ef159c6b6f54abaaf6fc927"
+      "screen_sha256": "55c72c1e088e04ae33c7f7edb16101236ccbedc0590c76b8c116915604de4618"
     },
     {
       "keys_hex": "68",
       "acknowledgement": "Choose extraction item",
       "selected": null,
       "duration_ms": 900,
-      "screen_sha256": "66d2323f337e17177ed76ce75deba8107c7003168bd4e2c8a9a0f8471994863e"
+      "screen_sha256": "0adc71fb7491d7c110bcbc888ed1a33ee8ff910f2fb73258fdd0103083d5e813"
     },
     {
       "keys_hex": "68",
       "acknowledgement": "Tabs:",
       "selected": "Project dashboard",
       "duration_ms": 900,
-      "screen_sha256": "0f728208a959bfbc0112c3bbde304d9bb555cb557dae22393b7d6363585a7351"
+      "screen_sha256": "173138631d5242368d911c5e63f9a563b5cb63e657e39e62cd2cdbd70d3596b4"
     },
     {
       "keys_hex": "3f",
       "acknowledgement": "Help / key bindings",
       "selected": null,
       "duration_ms": 2200,
-      "screen_sha256": "d83af1ce16bd2a3532e78227b129c149399dd4f8a7736ea2b24356122652b7bd"
+      "screen_sha256": "5e17324079f56e6fe831414f523192a9b6bd82573b8253cf4a069fd3e5723a32"
     },
     {
       "keys_hex": "3f",
       "acknowledgement": "Tabs:",
       "selected": "Project dashboard",
       "duration_ms": 1100,
-      "screen_sha256": "0f728208a959bfbc0112c3bbde304d9bb555cb557dae22393b7d6363585a7351"
+      "screen_sha256": "173138631d5242368d911c5e63f9a563b5cb63e657e39e62cd2cdbd70d3596b4"
     }
   ]
 }
