@@ -1243,7 +1243,8 @@ TEST(tui, status_colors_help_scroll_resize_and_requested_tab) {
     narrow->ready("Help / key bindings");
     narrow->resize(16, 60);
     narrow->expect([](const std::string& s) {
-        return s.find("h / Left") != std::string::npos;
+        return s.find("h / Left") != std::string::npos &&
+               s.find("r re~") != std::string::npos;
     }, "help at minimum size");
     narrow->send("\x1b[6~");
     narrow->expect([](const std::string& s) {
@@ -1261,9 +1262,14 @@ TEST(tui, status_colors_help_scroll_resize_and_requested_tab) {
     resized->send("ll");
     resized->ready("Result [REDACTED]");
     resized->resize(16, 80);
+    resized->expect([](const std::string& s) {
+        return s.find("\"persisted_only\"") != std::string::npos &&
+               s.find("\"url\"") == std::string::npos;
+    }, "narrow result viewport");
     resized->send("\x1b[6~");
     resized->expect([](const std::string& s) {
-        return s.find("\"persisted_only\"") != std::string::npos;
+        return s.find("\"ref\"") != std::string::npos &&
+               s.find("\"title\"") != std::string::npos;
     }, "scrolled result at 16 rows");
     resized->resize(30, 100);
     resized->expect([](const std::string& s) {
