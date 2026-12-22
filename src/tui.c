@@ -40,6 +40,7 @@ typedef struct {
     bs_tui_job job;
     request pending_request, last_result;
     char status[512];
+    bs_tui_status_kind status_kind;
     int quit_code;
     bs_tui_input input;
     bool quit, dirty;
@@ -93,13 +94,29 @@ static bool pipe_open(int descriptors[2])
     return true;
 }
 
-static void set_status(tui_state *state, const char *message)
+static void set_status_kind(tui_state *state, bs_tui_status_kind kind, const char *message)
 {
     snprintf(state->status, sizeof state->status, "%s", message);
     size_t length = strlen(state->status);
     while (length && (state->status[length - 1] == '\n' || state->status[length - 1] == '\r'))
         state->status[--length] = 0;
+    state->status_kind = kind;
     state->dirty = true;
+}
+
+static void set_status(tui_state *state, const char *message)
+{
+    set_status_kind(state, BS_TUI_STATUS_READY, message);
+}
+
+static void set_warn_status(tui_state *state, const char *message)
+{
+    set_status_kind(state, BS_TUI_STATUS_WARN, message);
+}
+
+static void set_error_status(tui_state *state, const char *message)
+{
+    set_status_kind(state, BS_TUI_STATUS_ERR, message);
 }
 
 static void clear_result(tui_state *state)
@@ -121,12 +138,15 @@ static void clear_typed_url(tui_state *state)
 
 static void url_menu(tui_state *state)
 {
+    if (state->view.screen == BS_TUI_TABS)
+        state->tab_selected = state->view.selected;
     clear_result(state);
     state->url_return = state->tabs ? BS_TUI_TABS : BS_TUI_PROFILES;
     snprintf(state->url_input, sizeof state->url_input, "%s",
              state->options.url ? state->options.url : "");
     state->view.screen = BS_TUI_URL;
     state->view.help = false;
+    state->view.help_scroll = 0;
     set_status(state, "Enter an HTTP/HTTPS URL scope. No browser or HTTP request is started.");
 }
 
@@ -174,7 +194,7 @@ static void action_menu(tui_state *state)
     if (state->view.screen == BS_TUI_TABS)
         state->tab_selected = state->view.selected;
     if (!selected_tab(state)) {
-        set_status(state, "Select a tab or an explicit URL scope first.");
+        set_warn_status(state, "Select a tab or an explicit URL scope first.");
         return;
     }
     clear_result(state);
@@ -219,20 +239,20 @@ static bool begin_job(tui_state *state, request kind, bool redacted)
     if (kind == REQUEST_SESSION || kind == REQUEST_COOKIES) {
         json_t *tab = selected_tab(state);
         if (!tab) {
-            set_status(state, "Select a tab or an explicit URL scope first.");
+            set_warn_status(state, "Select a tab or an explicit URL scope first.");
             return false;
         }
         bs_tab_metadata binding;
         bs_error error = {0};
         if (!bs_tab_decode(tab, &binding, &error)) {
-            set_status(state, "The selected tab metadata is invalid; refresh metadata.");
+            set_error_status(state, "The selected tab metadata is invalid; refresh metadata.");
             return false;
         }
         if (state->options.include_expired)
             ARG("--include-expired");
         if (!state->options.url) {
             if (!bs_tab_binding_usable(&binding)) {
-                set_status(state, "The selected tab has no stable ID; refresh metadata.");
+                set_error_status(state, "The selected tab has no stable ID; refresh metadata.");
                 return false;
             }
             bs_tab_batch tabs = {0};
@@ -241,7 +261,7 @@ static bool begin_job(tui_state *state, request kind, bool redacted)
                                         &(bs_tab_query){.id = binding.id}).status == BS_TAB_OK;
             bs_tab_batch_free(&tabs);
             if (!unique) {
-                set_status(state, "The selected tab has no unique ID; refresh metadata.");
+                set_error_status(state, "The selected tab has no unique ID; refresh metadata.");
                 return false;
             }
             OPTION("--tab", binding.id);
@@ -264,7 +284,7 @@ static bool begin_job(tui_state *state, request kind, bool redacted)
     const char *message;
     if (!bs_tui_job_start(&state->job, state->executable, arguments, state->options.timeout_ms,
                          &message)) {
-        set_status(state, message);
+        set_error_status(state, message);
         return false;
     }
     state->pending_request = kind;
@@ -281,7 +301,7 @@ static bool show_result(tui_state *state, json_t *data)
     char *text = json_dumps(data, JSON_INDENT(2) | JSON_ENSURE_ASCII | JSON_SORT_KEYS);
     if (!text || strlen(text) > TUI_TEXT_LIMIT) {
         wipe_free(&text);
-        set_status(state, "Result is too large for the TUI; narrow the scope or use the CLI.");
+        set_error_status(state, "Result is too large for the TUI; narrow the scope or use the CLI.");
         return false;
     }
     wipe_free(&state->result);
@@ -297,16 +317,18 @@ static void finish_job(tui_state *state)
     bs_tui_job *job = &state->job;
     request kind = state->pending_request;
     if (!WIFEXITED(job->status) || WEXITSTATUS(job->status)) {
+        clear_result(state);
         if (job->errors && *job->errors)
-            set_status(state, job->errors);
+            set_error_status(state, job->errors);
         else
-            set_status(state, "The CLI backend failed; refresh metadata and retry.");
+            set_error_status(state, "The CLI backend failed; refresh metadata and retry.");
         return;
     }
     json_t *data =
         job->data ? json_loadb(job->data, job->data_size, JSON_REJECT_DUPLICATES, NULL) : NULL;
     if (!data) {
-        set_status(state, "The CLI backend returned invalid JSON.");
+        clear_result(state);
+        set_error_status(state, "The CLI backend returned invalid JSON.");
         return;
     }
     if (kind == REQUEST_PROFILES || kind == REQUEST_TABS) {
@@ -316,6 +338,7 @@ static void finish_job(tui_state *state)
         bs_tab_batch tabs = {0};
         bs_error error = {0};
         size_t initial = 0;
+        bool requested_tab_missing = false;
         if (kind == REQUEST_TABS) {
             valid = bs_tab_batch_decode(data, &tabs, &error);
             if (valid && state->options.tab) {
@@ -326,6 +349,8 @@ static void finish_job(tui_state *state)
                                           &(bs_tab_query){.ref = state->options.tab});
                 if (found.status == BS_TAB_OK)
                     initial = found.index;
+                else
+                    requested_tab_missing = true;
             }
         } else {
             json_array_foreach(data, index, item)
@@ -334,7 +359,7 @@ static void finish_job(tui_state *state)
         }
         bs_tab_batch_free(&tabs);
         if (!valid) {
-            set_status(state, "The CLI backend returned invalid metadata.");
+            set_error_status(state, "The CLI backend returned invalid metadata.");
         } else {
             json_t **destination = kind == REQUEST_PROFILES ? &state->profiles : &state->tabs;
             json_decref(*destination);
@@ -345,20 +370,28 @@ static void finish_job(tui_state *state)
                 state->view.selected = initial;
             if (kind == REQUEST_TABS)
                 state->tab_selected = state->view.selected;
-            set_status(
-                state,
-                kind == REQUEST_PROFILES
-                    ? "Choose a profile or existing managed instance."
-                    : "Metadata ready. l extraction items | s session | c cookies (redacted).");
+            if (requested_tab_missing)
+                set_warn_status(
+                    state,
+                    "Requested --tab not found; showing the tab list. r refresh.");
+            else
+                set_status(
+                    state,
+                    kind == REQUEST_PROFILES
+                        ? "Choose a profile or existing managed instance."
+                        : "Metadata ready. l extraction items | s session | c cookies (redacted).");
         }
     } else if (!json_is_object(data) ||
                json_integer_value(json_object_get(data, "schema_version")) != 1) {
-        set_status(state, "The CLI backend result schema is unsupported.");
+        set_error_status(state, "The CLI backend result schema is unsupported.");
     } else if (show_result(state, data)) {
         state->last_result = kind;
-        set_status(state, state->view.redacted
-                              ? "Redacted result. v explicitly reveals values; h discards."
-                              : "VALUES VISIBLE. v redacts again; h discards this result.");
+        if (state->view.redacted)
+            set_status(state, state->options.redact
+                                  ? "Redacted result (locked by --redact). h discards."
+                                  : "Redacted result. v explicitly reveals values; h discards.");
+        else
+            set_status(state, "VALUES VISIBLE. v redacts again; h discards this result.");
     }
     json_decref(data);
 }
@@ -371,14 +404,14 @@ static void update_job(tui_state *state)
     if (outcome == BS_TUI_JOB_CAPTURE_FAILED) {
         cancel_job(state);
         clear_result(state);
-        set_status(state,
+        set_error_status(state,
                    "Backend capture failed or exceeded 4 MiB; narrow the scope or use the CLI.");
         return;
     }
     if (outcome == BS_TUI_JOB_REAP_FAILED) {
         cancel_job(state);
         clear_result(state);
-        set_status(state, "Cannot reap the CLI backend.");
+        set_error_status(state, "Cannot reap the CLI backend.");
     } else if (outcome == BS_TUI_JOB_DONE) {
         finish_job(state);
         cancel_job(state);
@@ -386,7 +419,7 @@ static void update_job(tui_state *state)
     } else if (outcome == BS_TUI_JOB_TIMEOUT) {
         cancel_job(state);
         clear_result(state);
-        set_status(state, "Backend deadline exceeded; refresh metadata and retry.");
+        set_error_status(state, "Backend deadline exceeded; refresh metadata and retry.");
     }
 }
 
@@ -404,7 +437,7 @@ static void load_tabs(tui_state *state)
                                   state->options.context);
         state->tabs = json_array();
         if (!scope || !state->tabs || json_array_append(state->tabs, scope))
-            set_status(state, "Cannot allocate the explicit URL scope.");
+            set_error_status(state, "Cannot allocate the explicit URL scope.");
         else
             set_status(state, "Explicit URL scope. s session | c cookies (redacted).");
         json_decref(scope);
@@ -425,7 +458,7 @@ static void select_record(tui_state *state)
         const char *name = bs_str(record, "id");
         char *browser = strdup(name);
         if (!browser) {
-            set_status(state, "Cannot allocate browser selection.");
+            set_error_status(state, "Cannot allocate browser selection.");
             return;
         }
         free(state->browser);
@@ -436,7 +469,7 @@ static void select_record(tui_state *state)
     } else if (state->view.screen == BS_TUI_PROFILES) {
         json_t *record = json_array_get(state->profiles, state->view.selected);
         if (!record) {
-            set_status(state, "No profile or managed instance is selected.");
+            set_warn_status(state, "No profile or managed instance is selected.");
             return;
         }
         const char *path = bs_str(record, "path");
@@ -445,7 +478,7 @@ static void select_record(tui_state *state)
         if (!selection || !*selection || !browser || !*browser) {
             free(selection);
             free(browser);
-            set_status(state, "The selected profile metadata is incomplete.");
+            set_error_status(state, "The selected profile metadata is incomplete.");
             return;
         }
         free(state->profile);
@@ -466,7 +499,7 @@ static void select_record(tui_state *state)
     } else if (state->view.screen == BS_TUI_ACTIONS) {
         json_t *record = selected_tab(state);
         if (!record) {
-            set_status(state, "No tab is selected.");
+            set_warn_status(state, "No tab is selected.");
             return;
         }
         size_t selected = state->view.selected;
@@ -480,7 +513,7 @@ static void select_record(tui_state *state)
             (void)begin_job(state, selected == 1 ? REQUEST_SESSION : REQUEST_COOKIES, true);
         }
     } else
-        set_status(state, "s session | c cookies reads this scope; h returns to the tab list.");
+        set_status(state, "s session | c cookies reads this scope; h returns to items, then tabs.");
 }
 
 static void navigate(tui_state *state, int direction, bool page)
@@ -489,7 +522,10 @@ static void navigate(tui_state *state, int direction, bool page)
     size_t step = page ? capacity : 1;
     size_t maximum;
     size_t *position;
-    if (state->view.screen == BS_TUI_RESULT) {
+    if (state->view.help) {
+        maximum = BS_TUI_HELP_LINE_COUNT > capacity ? BS_TUI_HELP_LINE_COUNT - capacity : 0;
+        position = &state->view.help_scroll;
+    } else if (state->view.screen == BS_TUI_RESULT) {
         maximum = state->result ? 1 : 0;
         for (const char *p = state->result; p && *p; ++p)
             if (*p == '\n')
@@ -522,17 +558,20 @@ static void url_key(tui_state *state, unsigned char value)
             state->backend = state->options.backend;
             if (!state->profiles)
                 (void)begin_job(state, REQUEST_PROFILES, true);
+        } else if (state->url_return == BS_TUI_TABS) {
+            state->view.selected = state->tab_selected;
+            state->view.first = 0;
         }
-        set_status(state, "URL entry canceled. Extracted values discarded.");
+        set_warn_status(state, "URL entry canceled. Extracted values discarded.");
     } else if (value == '\r' || value == '\n') {
         bs_url parts = {0};
         bs_error error = {0};
         if (!bs_url_parse(state->url_input, &parts, &error)) {
-            set_status(state, "Invalid URL. Enter an HTTP/HTTPS URL scope.");
+            set_error_status(state, "Invalid URL. Enter an HTTP/HTTPS URL scope.");
         } else {
             char *url = strdup(state->url_input);
             if (!url)
-                set_status(state, "Cannot allocate URL scope.");
+                set_error_status(state, "Cannot allocate URL scope.");
             else {
                 wipe_free(&state->typed_url);
                 state->typed_url = url;
@@ -556,7 +595,7 @@ static void url_key(tui_state *state, unsigned char value)
             state->url_input[length] = (char)value;
             state->url_input[length + 1] = 0;
         } else
-            set_status(state, "URL input limit is 4096 bytes. Backspace or Ctrl-U edits.");
+            set_warn_status(state, "URL input limit is 4096 bytes. Backspace or Ctrl-U edits.");
     }
     state->dirty = true;
 }
@@ -574,6 +613,7 @@ static void key(tui_state *state, unsigned char value)
     }
     if (value == '?') {
         state->view.help = !state->view.help;
+        state->view.help_scroll = 0;
         state->dirty = true;
         return;
     }
@@ -587,12 +627,13 @@ static void key(tui_state *state, unsigned char value)
         if (value == 'h' || value == 27 || value == 127 || value == 8) {
             cancel_job(state);
             clear_result(state);
-            set_status(state, "Canceled. r refreshes metadata.");
+            set_warn_status(state, "Canceled. r refreshes metadata.");
         }
         return;
     }
     if (value == 'h' || value == 27 || value == 127 || value == 8) {
         state->view.help = false;
+        state->view.help_scroll = 0;
         clear_result(state);
         if (state->view.screen == BS_TUI_RESULT) {
             state->view.screen = BS_TUI_ACTIONS;
@@ -611,11 +652,11 @@ static void key(tui_state *state, unsigned char value)
             (void)begin_job(state, REQUEST_PROFILES, true);
         } else if (state->view.screen == BS_TUI_PROFILES)
             browser_menu(state);
-        set_status(state, "Metadata view. Extracted values discarded.");
-    } else if (state->view.help) {
-        return;
+        set_warn_status(state, "Metadata view. Extracted values discarded.");
     } else if (value == 'j' || value == 'k') {
         navigate(state, value == 'j' ? 1 : -1, false);
+    } else if (state->view.help) {
+        return;
     } else if (value == 'l' || value == '\r' || value == '\n') {
         select_record(state);
     } else if (value == 'u' && (state->profile || state->instance) &&
@@ -633,11 +674,15 @@ static void key(tui_state *state, unsigned char value)
             load_tabs(state);
     } else if (value == 's' || value == 'c') {
         if (state->view.screen == BS_TUI_PROFILES || state->view.screen == BS_TUI_BROWSERS) {
-            set_status(state, "Select a profile and tab before extracting values.");
+            set_warn_status(state, "Select a profile and tab before extracting values.");
             return;
         }
         if (state->view.screen == BS_TUI_TABS)
             state->tab_selected = state->view.selected;
+        if (!selected_tab(state)) {
+            set_warn_status(state, "Select a tab or an explicit URL scope first.");
+            return;
+        }
         clear_result(state);
         state->view.screen = BS_TUI_RESULT;
         (void)begin_job(state, value == 's' ? REQUEST_SESSION : REQUEST_COOKIES, true);
@@ -667,13 +712,13 @@ static void key(tui_state *state, unsigned char value)
             *column = *column < maximum && maximum - *column > 10 ? *column + 10 : maximum;
     } else if (value == 'v') {
         if (state->options.redact) {
-            set_status(state, "Value reveal is disabled by --redact.");
+            set_warn_status(state, "Value reveal is disabled by --redact.");
             return;
         }
         request previous = state->last_result;
         bool redacted = !state->view.redacted;
         if (state->view.screen != BS_TUI_RESULT || previous == REQUEST_NONE) {
-            set_status(state, "Use s or c before revealing values.");
+            set_warn_status(state, "Use s or c before revealing values.");
             return;
         }
         clear_result(state);
@@ -692,7 +737,7 @@ static void input_event(tui_state *state, bs_tui_input_event event)
     else if (event.kind == BS_TUI_INPUT_CURSOR)
         key(state, event.key);
     else if ((event.kind == BS_TUI_INPUT_PAGE_UP || event.kind == BS_TUI_INPUT_PAGE_DOWN) &&
-             !state->view.busy && !state->view.help)
+             !state->view.busy)
         navigate(state, event.kind == BS_TUI_INPUT_PAGE_UP ? -1 : 1, true);
 }
 
@@ -711,6 +756,23 @@ static void draw(tui_state *state)
         state->view.first = state->view.selected;
     if (state->view.selected - state->view.first >= capacity)
         state->view.first = state->view.selected - capacity + 1;
+    if (state->view.screen == BS_TUI_RESULT && state->result) {
+        size_t lines = 1;
+        for (const char *p = state->result; *p; ++p)
+            if (*p == '\n')
+                ++lines;
+        size_t maximum = lines > capacity ? lines - capacity : 0;
+        if (state->view.result_scroll > maximum)
+            state->view.result_scroll = maximum;
+    }
+    if (state->view.help) {
+        size_t maximum = BS_TUI_HELP_LINE_COUNT > capacity
+                              ? BS_TUI_HELP_LINE_COUNT - capacity
+                              : 0;
+        if (state->view.help_scroll > maximum)
+            state->view.help_scroll = maximum;
+    }
+    state->view.status_kind = state->status_kind;
     state->view.records = screen_records(state);
     state->view.result = state->result;
     state->view.browser = state->view.screen == BS_TUI_BROWSERS ? "choose a browser"

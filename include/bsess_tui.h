@@ -12,12 +12,22 @@ typedef enum {
     BS_TUI_URL
 } bs_tui_screen;
 
+typedef enum {
+    BS_TUI_STATUS_READY = 0,
+    BS_TUI_STATUS_BUSY,
+    BS_TUI_STATUS_WARN,
+    BS_TUI_STATUS_ERR
+} bs_tui_status_kind;
+
+#define BS_TUI_HELP_LINE_COUNT 11u
+
 typedef struct {
     bs_tui_screen screen;
     json_t *records;
-    size_t selected, first, result_scroll, result_column;
+    size_t selected, first, result_scroll, result_column, help_scroll;
     const char *browser, *scope, *status, *result, *url_input;
     unsigned columns, lines;
+    bs_tui_status_kind status_kind;
     bool color, nerd_font, busy, redacted, help;
 } bs_tui_view;
 

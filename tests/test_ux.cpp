@@ -339,6 +339,19 @@ TEST(ux, detailed_help_keeps_browser_and_legacy_syntax) {
         CHECK_CONTAINS(text, "extract -b BROWSER --url URL -f [-c] [-s]");
         CHECK_CONTAINS(text, "extract -b BROWSER --tab ID -a [-c] [-s]");
     }
+    std::string storage = f.run_cli({"help", "storage"}).out;
+    CHECK_CONTAINS(storage, "--tab REF for live storage");
+    CHECK_CONTAINS(storage, "--tab VALUE");
+    CHECK_NOT_CONTAINS(storage, "explicit --pick");
+    std::string passwords = f.run_cli({"help", "passwords"}).out;
+    CHECK_CONTAINS(passwords, "optional URL");
+    CHECK_NOT_CONTAINS(passwords, "explicit --pick");
+    CHECK_NOT_CONTAINS(passwords, "--tab VALUE");
+    std::string sessions = f.run_cli({"help", "sessions"}).out;
+    CHECK_NOT_CONTAINS(sessions, "--tab VALUE");
+    std::string artifacts = f.run_cli({"help", "artifacts"}).out;
+    CHECK_NOT_CONTAINS(artifacts, "--browser VALUE");
+    CHECK_NOT_CONTAINS(artifacts, "--profile VALUE");
 }
 
 TEST(ux, multi_command_and_separator) {
@@ -389,6 +402,21 @@ TEST(ux, multi_command_and_separator) {
     CHECK_CONTAINS(failed.err, "Target required");
     CHECK_EQ(f.command("tabs", {"--", "--json"}, 2).out, std::string());
     CHECK_EQ(f.run_cli({"--", "tabs", "urls"}, 2).out, std::string());
+    for (const std::vector<std::string>& invalid :
+         {std::vector<std::string>{"profiles", "doctor"},
+          std::vector<std::string>{"profiles", "storage", "bad"},
+          std::vector<std::string>{"profiles", "storage", "--tab", "1:1"},
+          std::vector<std::string>{"profiles", "--json", "doctor"}}) {
+        RunResult before = f.run_cli(invalid, 2);
+        CHECK_EQ(before.out, std::string());
+    }
+    fs::path output = f.root / "must-not-be-created.json";
+    RunResult invalid_output =
+        f.run_cli({"profiles", "--output", output.string(), "--json", "doctor"}, 2);
+    CHECK_EQ(invalid_output.out, std::string());
+    CHECK(!path_exists(output));
+    f.run_cli({"profiles", "--", "help", "tabs", "--format", "ndjson"}, 2);
+    f.run_cli({"profiles", "--", "help", "tabs", "--json"}, 2);
 }
 
 TEST(ux, details_and_human_palette) {
@@ -416,6 +444,29 @@ TEST(ux, details_and_human_palette) {
     CHECK_CONTAINS(f.command("cookies", {kUrl, "--details", "--color", "never"}).out,
                    "Creation UTC");
     CHECK_NOT_CONTAINS(f.command("cookies", {kUrl, "--color", "never"}).out, "\x1b");
+    fs::path baseline = f.root / "cookies-baseline.ndjson";
+    write_file(baseline, f.command("cookies", {kUrl, "--format", "ndjson"}).out);
+    std::string diff_plain =
+        f.command("cookies", {kUrl, "--diff", baseline.string(), "--color", "never"}).out;
+    CHECK_CONTAINS(diff_plain, "Diff\nBaseline:");
+    CHECK_CONTAINS(diff_plain, "Changed: no");
+    std::string diff_details = f.command("cookies", {kUrl, "--details", "--diff", baseline.string(),
+                                                    "--color", "never"}).out;
+    CHECK_CONTAINS(diff_details, "Changed: no");
+    CHECK_CONTAINS(diff_details, "Added: 0");
+    CHECK_CONTAINS(f.command("cookies", {kUrl, "--diff", baseline.string(), "--color", "always"}).out,
+                   "\x1b[1;34mDiff\x1b[0m");
+    f.db.exec("UPDATE moz_cookies SET value='TEST-ROTATED' WHERE name='sessionid'");
+    std::string rotated = f.command("cookies", {kUrl, "--details", "--diff", baseline.string(),
+                                                "--color", "never"}).out;
+    CHECK_CONTAINS(rotated, "Rotated: 1");
+    CHECK_CONTAINS(rotated, "New: TEST-ROTATED");
+    std::string rotated_redacted =
+        f.command("cookies", {kUrl, "--details", "--diff", baseline.string(), "--redact",
+                              "--color", "never"}).out;
+    CHECK_NOT_CONTAINS(rotated_redacted, "TEST-ROTATED");
+    CHECK_NOT_CONTAINS(rotated_redacted, "TEST-SESSION-ONLY");
+    CHECK_CONTAINS(rotated_redacted, "Rotated: 1");
 }
 
 TEST(ux, redaction_covers_recon_fields) {
@@ -605,6 +656,15 @@ TEST(ux, unique_and_ambiguous_profile_defaults) {
     CHECK_EQ(json_array_size(
                  parse_json(f.run_cli({"tabs", "--profile", "Profile1", "--json"}).out).get()),
              static_cast<size_t>(1));
+    for (const std::vector<std::string>& args :
+         {std::vector<std::string>{"sessions", "--json"},
+          std::vector<std::string>{"storage", "--json"}}) {
+        RunResult ambiguous = f.run_cli(args, 2);
+        CHECK_EQ(ambiguous.out, std::string());
+        CHECK_CONTAINS(ambiguous.err, "ambiguous");
+        CHECK_CONTAINS(ambiguous.err, "--profile");
+        CHECK_NOT_CONTAINS(ambiguous.err, "--pick requires TTY");
+    }
 }
 
 TEST(ux, urls_order_duplicates_machine_and_redaction) {

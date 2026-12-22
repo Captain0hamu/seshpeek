@@ -769,6 +769,83 @@ static void source_summary(FILE *f, json_t *s, bool color, bool details)
     }
 }
 
+static void diff_identity(FILE *f, json_t *identity, bool color)
+{
+    if (!json_is_object(identity)) {
+        fputs("unknown", f);
+        return;
+    }
+    char *text = json_dumps(identity, JSON_COMPACT | JSON_SORT_KEYS | JSON_ENSURE_ASCII);
+    json_t *value = text ? json_string(text) : NULL;
+    styled_value(f, value, color, C_REF);
+    json_decref(value);
+    free(text);
+}
+
+static void diff_report(FILE *f, json_t *diff, bool color, bool details)
+{
+    if (!json_is_object(diff))
+        return;
+    heading(f, "Diff", color);
+    fputc('\n', f);
+    label(f, "Baseline", color);
+    fputs(": ", f);
+    styled_value(f, json_object_get(diff, "baseline"), color, C_URL);
+    fputc('\n', f);
+    label(f, "Changed", color);
+    fputs(": ", f);
+    bool changed = json_is_true(json_object_get(diff, "changed"));
+    json_t *changed_value = json_string(changed ? "yes" : "no");
+    styled_value(f, changed_value, color, changed ? C_WARN : C_DIM);
+    json_decref(changed_value);
+    fputs("  ", f);
+    label(f, "Added", color);
+    fprintf(f, ": %zu  ", json_array_size(json_object_get(diff, "added")));
+    label(f, "Removed", color);
+    fprintf(f, ": %zu  ", json_array_size(json_object_get(diff, "removed")));
+    label(f, "Rotated", color);
+    fprintf(f, ": %zu\n", json_array_size(json_object_get(diff, "rotated")));
+    if (!details)
+        return;
+    json_t *items = json_object_get(diff, "added"), *item;
+    size_t i;
+    json_array_foreach(items, i, item)
+    {
+        label(f, "  Added", color);
+        fputs(": ", f);
+        diff_identity(f, item, color);
+        fputc('\n', f);
+    }
+    items = json_object_get(diff, "removed");
+    json_array_foreach(items, i, item)
+    {
+        label(f, "  Removed", color);
+        fputs(": ", f);
+        diff_identity(f, item, color);
+        fputc('\n', f);
+    }
+    items = json_object_get(diff, "rotated");
+    json_array_foreach(items, i, item)
+    {
+        label(f, "  Rotated", color);
+        fputs(": ", f);
+        diff_identity(f, json_object_get(item, "identity"), color);
+        fputs("  ", f);
+        label(f, "Field", color);
+        fputs(": ", f);
+        styled_value(f, json_object_get(item, "field"), color, C_DIM);
+        fputs("  ", f);
+        label(f, "Old", color);
+        fputs(": ", f);
+        styled_value(f, json_object_get(json_object_get(item, "old"), "value"), color, C_VALUE);
+        fputs("  ", f);
+        label(f, "New", color);
+        fputs(": ", f);
+        styled_value(f, json_object_get(json_object_get(item, "new"), "value"), color, C_VALUE);
+        fputc('\n', f);
+    }
+}
+
 static void generic_records(FILE *f, const char *heading_text, const char *array_key,
                             json_t *data, bool color, bool details)
 {
@@ -824,6 +901,8 @@ static void generic_records(FILE *f, const char *heading_text, const char *array
             fputc('\n', f);
         }
     }
+    if (json_object_get(data, "diff"))
+        diff_report(f, json_object_get(data, "diff"), color, details);
     json_t *src = json_object_get(data, "source");
     if (details) {
         source_summary(f, src, color, true);
@@ -982,6 +1061,8 @@ void bs_ux_render(FILE *f, json_t *data, const bs_options *o)
             messages(f, "Limitation", json_object_get(data, "limitations"), color);
             messages(f, "Warning", json_object_get(data, "warnings"), color);
         }
+        if (json_object_get(data, "diff"))
+            diff_report(f, json_object_get(data, "diff"), color, details);
         return;
     }
     heading(f, "Browser status", color);

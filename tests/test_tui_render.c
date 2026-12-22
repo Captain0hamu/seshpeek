@@ -120,13 +120,19 @@ static void palette(void)
     free(colored);
 
     view.busy = true;
+    view.result = NULL;
     colored = render(&view);
     assert(strstr(colored, "\033[0;1;38;5;221mWorking | "));
     assert(strstr(colored, "\033[0;1;38;5;221m  [working...]"));
+    assert(strstr(colored, "Loading result..."));
+    assert(!strstr(colored, "Use e to choose"));
     bounded(colored, 80, 24, true);
     free(colored);
 
     view.busy = false;
+    view.result = "{\n  \"key\": \"synthetic\",\n  \"value\": \"[redacted]\",\n"
+                  "  \"url\": \"https://example.test/\",\n  \"count\": 2,\n"
+                  "  \"flag\": true\n}\n";
     view.color = true;
     view.screen = BS_TUI_URL;
     view.url_input = "https://example.test/path";
@@ -145,8 +151,45 @@ static void palette(void)
     assert(strstr(colored, "\033[0;2;38;5;245m            "));
     assert(strstr(colored, "\033[0;1;38;5;221mValues are redacted until explicitly requested."));
     assert(strstr(colored, "\033[0;2;38;5;245mSelected row is highlighted; dim text is secondary metadata."));
+    assert(strstr(colored, "warning yellow"));
     bounded(colored, 80, 24, true);
     free(colored);
+
+    view.help = true;
+    view.help_scroll = 5;
+    colored = render(&view);
+    {
+        char *help_plain = strip_sgr(colored);
+        assert(strstr(help_plain, "s session | c cookies | v values (result only)"));
+        assert(strstr(help_plain, "Colors: ref magenta"));
+        free(help_plain);
+    }
+    bounded(colored, 80, 24, true);
+    free(colored);
+    view.help = false;
+    view.help_scroll = 0;
+
+    view.screen = BS_TUI_RESULT;
+    view.status_kind = BS_TUI_STATUS_ERR;
+    view.status = "Error sample";
+    colored = render(&view);
+    assert(strstr(colored, "\033[0;1;38;5;203mError sample"));
+    free(colored);
+    view.status_kind = BS_TUI_STATUS_WARN;
+    colored = render(&view);
+    assert(strstr(colored, "\033[0;1;38;5;221mError sample"));
+    free(colored);
+    view.status_kind = BS_TUI_STATUS_READY;
+    view.status = "Ready";
+
+    view.screen = BS_TUI_RESULT;
+    view.result = "{\n  \"title\": \"prefix Long title\",\n  \"count\": 42\n}\n";
+    view.result_column = 19;
+    colored = render(&view);
+    assert(strstr(colored, "\033[0;1;38;5;255mLong title\""));
+    bounded(colored, 80, 24, true);
+    free(colored);
+    view.result_column = 0;
 }
 
 static void menus(void)

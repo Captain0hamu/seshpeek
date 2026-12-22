@@ -1846,3 +1846,27 @@ Firefox copy の bytes は native source metadata に別途記録する。
 - Stable stat と quick_check は atomic/latest snapshot の証明ではない。
 - SIGKILL、kernel crash、filesystem error 等の後始末は完全には保証しない。
 - CI workflow は同梱したが、ローカル成功を GitHub Actions 成功と同一視しない。
+
+## v0.6.2 機能 QA と修正（2026-12-22）
+
+- 対象: main `e7ab885` の `seshpeek 0.6.2` / `seshui`。Linux/NixOS x86_64、合成 Firefox fixture、隔離 HOME/XDG/TMPDIR、PTY。
+- 発見・修正:
+  - TUI の status 色判定が文字列部分一致だったため、正常な URL 入力案内が赤、`Selected Cookie database is missing` などの error が緑になっていた。`bs_tui_status_kind` を追加し、TUI の各 status 呼び出しで ready / busy / warn / error を明示。
+  - TUI の JSON 結果を横スクロールすると、切り出し後の文字列を先頭から再解釈して URL/title の色が崩れていた。`json_text()` が行全体の字句位置を保ったまま表示範囲だけを描画するよう修正。
+  - help の警告色説明が実際の色（黄 221）と不一致だったため `warning yellow` に修正。
+  - URL editor を開く／キャンセルすると選択中タブが先頭へ戻る問題を修正（`tab_selected` を保持・復元）。
+  - 見つからない `--tab` を黙って先頭選択にしていたため、TUI に warning status を表示。
+  - タブ 0 件で Result 画面へ進むのを防ぎ、`e`/`s`/`c` は選択対象がないことを案内。
+  - 再読込失敗時に Result の redacted 状態・表示が残る問題を修正。busy 中の Result に `Loading result...` を表示し、失敗時は `clear_result()`。
+  - `--redact` ロック時の案内、Result からの戻り先案内を実状態に合わせた。
+  - 端末拡大時に Result scroll が範囲外へ残る問題を修正（draw 時に clamp）。help に `help_scroll` を追加し、最小サイズでも j/k・PageUp/PageDown で全行を参照可能に。
+  - `help storage/passwords/sessions/artifacts` の `Target` 行と option 一覧から、そのコマンドで使えない `--pick` / `--tab` / `--browser` / `--profile` 等の案内を整理。
+  - `validate_segment_usage()` で `doctor` の `--browser`、`storage`/`passwords` の URL、offline `storage --tab` を事前検証し、複数コマンドの後段 usage error でも前段が実行・出力ファイル作成されないよう修正。
+  - 複数コマンドの `help` に `--json` / `--format ndjson` を併記した場合を usage error にし、NDJSON/JSON への平文 help 混入を防止。
+  - `sessions` / `storage` / `passwords` の Firefox 曖昧 profile で暗黙 picker を起動していたのを、`--profile` を案内する error に修正。
+  - `--diff` の結果を human renderer（summary / `--details`）に表示。新 extraction commands でも `--diff` を許可し、`validate_segment_usage` と実行時 validation の不整合を解消。
+- 追加回帰: `tests/test_tui_render.c`（status kind、help scroll、横スクロール色）、`tests/test_tui.cpp`（status 色、help scroll、resize clamp、`--tab` missing、URL cancel 選択保持）、`tests/test_ux.cpp`（複数コマンド事前検証、help と machine format、曖昧 profile、diff 表示、redaction）。
+- ローカル実測:
+  - Release CTest 33/33 PASS（78.42秒）、ASan/UBSan CTest 33/33 PASS（79.62秒）。
+  - 合成 TUI demo 再録画（`test_demo.py` 実 PTY/GIF 含む 11 tests PASS）。
+- 公開 v0.6.2 release asset は修正前 main `613872d` のまま。本修正は main の follow-up であり、v0.6.2 asset の再公開・再タグ付けは行っていない。

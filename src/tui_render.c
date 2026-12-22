@@ -251,7 +251,7 @@ static const char *json_value_style(const char *key)
 
 /* Color JSON-like result text without changing a single printable byte. When
  * color is disabled the concatenated output is identical to text_n(). */
-static void json_text(tui_line *line, const char *s, size_t length)
+static void json_text(tui_line *line, const char *s, size_t length, size_t offset)
 {
     size_t i = 0;
     char key[64] = {0};
@@ -276,8 +276,11 @@ static void json_text(tui_line *line, const char *s, size_t length)
             while (j < length && s[j] == ' ')
                 ++j;
             if (j < length && s[j] == ':') {
-                set_style(line, S_LABEL);
-                text_n(line, s + start, n);
+                size_t emit = start > offset ? start : offset;
+                if (emit < i) {
+                    set_style(line, S_LABEL);
+                    text_n(line, s + emit, i - emit);
+                }
                 size_t k = 0;
                 for (size_t p = start + 1; p + 1 < i && k + 1 < sizeof key; ++p) {
                     unsigned char ch = (unsigned char)s[p];
@@ -300,21 +303,27 @@ static void json_text(tui_line *line, const char *s, size_t length)
                     style = S_URL;
                 else if (n > 7 && memcmp(s + start + 1, "http://", 7) == 0)
                     style = S_URL;
-                set_style(line, style);
-                text_n(line, s + start, n);
+                size_t emit = start > offset ? start : offset;
+                if (emit < i) {
+                    set_style(line, style);
+                    text_n(line, s + emit, i - emit);
+                }
             }
             continue;
         }
         if (c == ':' || c == ',' || c == '{' || c == '}' || c == '[' || c == ']') {
-            set_style(line, S_PUNCT);
-            bytes(line, s + i, 1, 1);
+            if (i >= offset) {
+                set_style(line, S_PUNCT);
+                bytes(line, s + i, 1, 1);
+            }
             ++i;
             if (c == ',' || c == '}' || c == ']')
                 have_key = false;
             continue;
         }
         if (c == ' ') {
-            bytes(line, s + i, 1, 1);
+            if (i >= offset)
+                bytes(line, s + i, 1, 1);
             ++i;
             continue;
         }
@@ -328,8 +337,11 @@ static void json_text(tui_line *line, const char *s, size_t length)
                 else
                     break;
             }
-            set_style(line, S_NUM);
-            text_n(line, s + start, i - start);
+            size_t emit = start > offset ? start : offset;
+            if (emit < i) {
+                set_style(line, S_NUM);
+                text_n(line, s + emit, i - emit);
+            }
             continue;
         }
         if (c >= 'a' && c <= 'z') {
@@ -340,8 +352,11 @@ static void json_text(tui_line *line, const char *s, size_t length)
             bool literal = (n == 4 && !memcmp(s + start, "true", 4)) ||
                            (n == 5 && !memcmp(s + start, "false", 5)) ||
                            (n == 4 && !memcmp(s + start, "null", 4));
-            set_style(line, literal ? S_LIT : S_TEXT);
-            text_n(line, s + start, n);
+            size_t emit = start > offset ? start : offset;
+            if (emit < i) {
+                set_style(line, literal ? S_LIT : S_TEXT);
+                text_n(line, s + emit, i - emit);
+            }
             continue;
         }
         /* Controls, UTF-8 and other bytes: let text_n escape or measure them. */
@@ -353,31 +368,24 @@ static void json_text(tui_line *line, const char *s, size_t length)
                 break;
             ++i;
         }
-        set_style(line, S_TEXT);
-        text_n(line, s + start, i - start);
+        size_t emit = start > offset ? start : offset;
+        if (emit < i) {
+            set_style(line, S_TEXT);
+            text_n(line, s + emit, i - emit);
+        }
     }
 }
 
-static const char *status_style(bool busy, const char *status)
+static const char *status_style(const bs_tui_view *view)
 {
-    if (busy)
+    if (view->busy || view->status_kind == BS_TUI_STATUS_BUSY)
         return S_BUSY;
-    if (!status)
-        return S_READY;
-    if (contains(status, "VALUES VISIBLE"))
+    if (view->status_kind == BS_TUI_STATUS_ERR)
         return S_ERR;
-    if (contains(status, "failed") || contains(status, "invalid") || contains(status, "Invalid") ||
-        contains(status, "Cannot") || contains(status, "cannot") || contains(status, "too large") ||
-        contains(status, "exceeded") || contains(status, "unsupported") ||
-        contains(status, "Unsupported") || contains(status, "disabled") ||
-        contains(status, "incomplete") || contains(status, "has no") || contains(status, "No "))
-        return S_ERR;
-    if (contains(status, "Redacted result") || contains(status, "Canceled") ||
-        contains(status, "canceled") || contains(status, "discarded") ||
-        contains(status, "Use s or c") || contains(status, "Select a"))
+    if (view->status_kind == BS_TUI_STATUS_WARN)
         return S_WARN;
-    if (contains(status, "Loading") || contains(status, "Reading"))
-        return S_BUSY;
+    if (!view->status)
+        return S_READY;
     return S_READY;
 }
 
@@ -502,15 +510,20 @@ void bs_tui_render(FILE *out, const bs_tui_view *view)
             "s session | c cookies | v values (result only)",
             "Values are redacted until explicitly requested.",
             "Extraction is not server authentication; no HTTP sent.",
-            "Colors: ref magenta | title white | URL green | value yellow | warning red",
+            "Colors: ref magenta | title white | URL green | value yellow | warning yellow",
             "Selected row is highlighted; dim text is secondary metadata."};
-        for (unsigned i = 0; i < capacity && i < sizeof help / sizeof help[0]; ++i) {
-            if (i >= 7) {
-                label(out, 7 + i, columns, help[i], view->color, i < 9 ? S_WARN : S_DIM);
+        size_t help_count = sizeof help / sizeof help[0];
+        size_t help_maximum = help_count > capacity ? help_count - capacity : 0;
+        size_t help_scroll = view->help_scroll < help_maximum ? view->help_scroll : help_maximum;
+        for (unsigned i = 0; i < capacity && help_scroll + i < help_count; ++i) {
+            unsigned line_index = (unsigned)(help_scroll + i);
+            if (line_index >= 7) {
+                label(out, 7 + i, columns, help[line_index], view->color,
+                      line_index < 9 ? S_WARN : S_DIM);
                 continue;
             }
             tui_line help_line = line_new(columns, view->color, false);
-            const char *segment = help[i];
+            const char *segment = help[line_index];
             bool first = true;
             while (*segment) {
                 const char *bar = strstr(segment, " | ");
@@ -573,8 +586,11 @@ void bs_tui_render(FILE *out, const bs_tui_view *view)
         label(out, 9, columns, "q/h/b and other printable keys enter text, not commands.",
               view->color, S_DIM);
     } else if (view->screen == BS_TUI_RESULT) {
-        const char *cursor = view->result ? view->result
-                                         : "No result. Use e to choose an extraction item.";
+        const char *cursor = view->result
+                                 ? view->result
+                                 : view->busy
+                                       ? "Loading result..."
+                                       : "No result. Use e to choose an extraction item.";
         for (size_t skip = 0; skip < view->result_scroll && *cursor; ++skip) {
             const char *next = strchr(cursor, '\n');
             cursor = next ? next + 1 : cursor + strlen(cursor);
@@ -583,24 +599,22 @@ void bs_tui_render(FILE *out, const bs_tui_view *view)
             const char *end = strchr(cursor, '\n');
             size_t length = end ? (size_t)(end - cursor) : strlen(cursor);
             size_t offset = view->result_column < length ? view->result_column : length;
-            length -= offset;
             line = line_new(columns, view->color, false);
             if (view->result_column) {
                 set_style(&line, S_DIM);
                 text(&line, "< ");
             }
-            size_t shown = length < 4096 ? length : 4096;
+            size_t shown = length > offset && length - offset < 4096 ? length - offset : 4096;
             if (view->result) {
                 if (shown) {
-                    set_style(&line, S_TEXT);
-                    json_text(&line, cursor + offset, shown);
+                    json_text(&line, cursor, length, offset);
                 }
             } else {
-                set_style(&line, S_WARN);
+                set_style(&line, view->busy ? S_BUSY : S_WARN);
                 text_n(&line, cursor + offset, shown);
             }
             /* A line delimiter is layout, never user-controlled terminal output. */
-            if (length > 4096)
+            if (length - offset > 4096)
                 line.clipped = true;
             draw(out, 7 + i, &line);
             if (!end)
@@ -629,7 +643,7 @@ void bs_tui_render(FILE *out, const bs_tui_view *view)
         text(&line, "Status: ");
     }
     const char *status = view->status ? view->status : "Ready";
-    set_style(&line, status_style(view->busy, view->status));
+    set_style(&line, status_style(view));
     text(&line, status);
     draw(out, rows - 3, &line);
     hint_line(out, rows - 2, columns,

@@ -159,24 +159,33 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
           f);
     if (cmd) {
         fprintf(f, "Command: %s\n", cmd);
-        if (!strcmp(cmd, "session") || !strcmp(cmd, "cookies") ||
-            !strcmp(cmd, "storage") || !strcmp(cmd, "passwords"))
+        if (!strcmp(cmd, "session") || !strcmp(cmd, "cookies"))
             fprintf(f,
                     "Example: " BS_APP_NAME
                     " %s https://example.test/\nTarget: URL, --url URL, --tab REF or "
                     "explicit --pick. Do not mix legacy -f/-a/-c/-s.\n\n",
+                    cmd);
+        else if (!strcmp(cmd, "storage"))
+            fprintf(f,
+                    "Example: " BS_APP_NAME
+                    " storage https://example.test/\nTarget: URL, --url URL, or --tab REF "
+                    "for live storage.\nHuman output is concise; add --details for all "
+                    "record metadata.\n\n");
+        else if (!strcmp(cmd, "passwords"))
+            fprintf(f,
+                    "Example: " BS_APP_NAME
+                    " passwords https://example.test/\nTarget: optional URL or --url URL.\n"
+                    "Human output is concise; add --details for all record metadata.\n\n");
+        else if (!strcmp(cmd, "sessions") || !strcmp(cmd, "artifacts"))
+            fprintf(f,
+                    "Example: " BS_APP_NAME " %s\n"
+                    "Human output is concise; add --details for all record metadata.\n\n",
                     cmd);
         else if (!strcmp(cmd, "tabs") || !strcmp(cmd, "urls"))
             fprintf(f,
                     "Example: " BS_APP_NAME
                     " %s\nMetadata only; --tab selects one tab for urls.\n"
                     "Add --details for IDs/generation/source metadata.\n\n",
-                    cmd);
-        else if (!strcmp(cmd, "storage") || !strcmp(cmd, "sessions") ||
-                 !strcmp(cmd, "passwords") || !strcmp(cmd, "artifacts"))
-            fprintf(f,
-                    "Example: " BS_APP_NAME " %s\n"
-                    "Human output is concise; add --details for all record metadata.\n\n",
                     cmd);
     } else {
         help_syntax(f, "\nCommands:\n", color);
@@ -211,6 +220,14 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
         if (cmd &&
             ((strcmp(cmd, "cookies") && !strcmp(name, "name")) ||
              (!purpose && !strcmp(name, "pick")) ||
+             ((!strcmp(cmd, "sessions") || !strcmp(cmd, "passwords") ||
+               !strcmp(cmd, "artifacts")) &&
+              !strcmp(name, "tab")) ||
+             (!strcmp(cmd, "artifacts") &&
+              (!strcmp(name, "browser") || !strcmp(name, "profile") ||
+               !strcmp(name, "instance") || !strcmp(name, "url") ||
+               !strcmp(name, "context") || !strcmp(name, "top-level-site") ||
+               !strcmp(name, "verify") || !strcmp(name, "relaunch"))) ||
              ((purpose || metadata) && (!strcmp(name, "headless") || !strcmp(name, "temporary") ||
                                         !strcmp(name, "binary")))))
             continue;
@@ -683,20 +700,8 @@ static int execute_command(bs_options o, const char *cmd, bool explicit_command,
             o.profile = profile;
         } else if (!live) {
             profile = o.profile ? bs_ff_profile(o.profile, err) : bs_ff_default_profile(err);
-            if (!profile) {
-                if (!o.profile && err->code == BS_USAGE) {
-                    memset(err, 0, sizeof *err);
-                    json_t *profiles = bs_ff_profiles(err);
-                    char *selection = profiles ? bs_ux_pick(profiles, true, err) : NULL;
-                    json_decref(profiles);
-                    if (selection) {
-                        profile = bs_ff_profile(selection, err);
-                        free(selection);
-                    }
-                }
-                if (!profile)
-                    goto error;
-            }
+            if (!profile)
+                goto error;
             o.profile = profile;
         }
         json_t *records = NULL;
@@ -1576,6 +1581,10 @@ static bool validate_segment_usage(const bs_options *o, const char *cmd, int arg
                                    bs_error *e)
 {
     if (!strcmp(cmd, "help")) {
+        if (o->format && strcmp(o->format, "text")) {
+            bs_fail(e, BS_USAGE, "--format/--json is not valid with help; use text output");
+            return false;
+        }
         for (int i = 0; i < argc; ++i)
             if (!bs_command_exists(argv[i])) {
                 bs_fail(e, BS_USAGE, "Unknown help command; try " BS_APP_NAME " help session");
@@ -1651,6 +1660,7 @@ static bool validate_segment_usage(const bs_options *o, const char *cmd, int arg
     if (new_command) {
         bool storage_cmd = !strcmp(cmd, "storage");
         bool sessions_cmd = !strcmp(cmd, "sessions");
+        bool passwords_cmd = !strcmp(cmd, "passwords");
         if (o->verify || o->min_score_set || o->relaunch) {
             bs_fail(e, BS_USAGE, "--verify/--min-score/--relaunch are not valid for this command");
             return false;
@@ -1664,6 +1674,10 @@ static bool validate_segment_usage(const bs_options *o, const char *cmd, int arg
             bs_fail(e, BS_USAGE, "--tab is only valid for live storage");
             return false;
         }
+        if (o->tab && !live_backend(o)) {
+            bs_fail(e, BS_USAGE, "--tab requires a live managed instance for storage");
+            return false;
+        }
         if (sessions_cmd) {
             if (argc || o->url || o->tab || o->pick) {
                 bs_fail(e, BS_USAGE, "sessions accepts scope/profile options, not a URL or tab");
@@ -1673,6 +1687,12 @@ static bool validate_segment_usage(const bs_options *o, const char *cmd, int arg
             if (argc != 1 || o->url) {
                 bs_fail(e, BS_USAGE, "Unexpected or duplicate URL; provide at most one URL");
                 return false;
+            }
+            if (!strcmp(cmd, "storage") || passwords_cmd) {
+                bs_url parsed;
+                if (!bs_url_parse(argv[0], &parsed, e))
+                    return false;
+                bs_url_free(&parsed);
             }
         }
         return true;
@@ -1697,6 +1717,10 @@ static bool validate_segment_usage(const bs_options *o, const char *cmd, int arg
                 "Unexpected or duplicate URL; try " BS_APP_NAME " session https://example.test/");
         return false;
     }
+    if (!strcmp(cmd, "doctor") && !o->browser) {
+        bs_fail(e, BS_USAGE, "--browser is required");
+        return false;
+    }
     if (o->verify && strcmp(cmd, "cookies") && strcmp(cmd, "extract")) {
         bs_fail(e, BS_USAGE, "--verify is only valid for cookies/extract");
         return false;
@@ -1705,7 +1729,9 @@ static bool validate_segment_usage(const bs_options *o, const char *cmd, int arg
         bs_fail(e, BS_USAGE, "--min-score is only valid for artifacts");
         return false;
     }
-    if (o->diff && strcmp(cmd, "cookies") && strcmp(cmd, "session") && strcmp(cmd, "extract")) {
+    if (o->diff && strcmp(cmd, "cookies") && strcmp(cmd, "session") && strcmp(cmd, "extract") &&
+        strcmp(cmd, "storage") && strcmp(cmd, "sessions") && strcmp(cmd, "passwords") &&
+        strcmp(cmd, "artifacts")) {
         bs_fail(e, BS_USAGE,
                 "--diff is only valid for cookies/session/extract and new extraction commands");
         return false;

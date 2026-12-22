@@ -8,8 +8,8 @@ pyte で解釈して Pillow で描画したもの。UI のモックや架空の�
 
 ## 実測した対象
 
-- 2026-12-21、Linux/NixOS x86_64、native C17 Release build（`seshpeek 0.6.2`）。
-- Source: main `3d0ee58` ベースの作業 tree（semantic TUI palette / step indicator 差分を含む）。
+- 2026-12-22、Linux/NixOS x86_64、native C17 Release build（`seshpeek 0.6.2`）。
+- Source: main `e7ab885` ベースの作業 tree（semantic TUI palette / step indicator と QA 修正差分を含む）。
   録画 build の binary hash は `tui.json` に記録。配布 binary との byte 同一性は主張しない。
 - Generator/tests: verification commit `7473b0a` の `tools/demo.py` / `tests/test_demo.py`。
 - nixpkgs: `e713fda5ec9fad59317d86214b1ee646a11896ea`（source の flake.lock）。
@@ -22,6 +22,7 @@ pyte で解釈して Pillow で描画したもの。UI のモックや架空の�
   再生時の滞在時間は JSON に固定している。
 - 画面上部に工程（Browser → Profile → Tabs → Item → Result）を表示し、
   ref / title / URL / value / warning を意味別の色で区別する。選択行は背景色で強調する。
+  warning は黄、error は赤で、status はメッセージ種別に応じて色分けする。
 
 タブ・Cookie は一時領域に新規作成した SQLite / mozLZ4 fixture のみ。
 URL は `studio.test` / `docs.test` / `shop.test`、値は `DUMMY-*` / `TEST-*`。

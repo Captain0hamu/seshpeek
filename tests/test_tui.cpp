@@ -1194,6 +1194,86 @@ TEST(tui, semantic_color_palette_step_progress_and_never) {
     plain->finish(0);
 }
 
+TEST(tui, status_colors_help_scroll_resize_and_requested_tab) {
+    TuiFixture f;
+    auto t = f.start();
+    f.tabs(*t);
+    t->send("u");
+    t->ready("Enter URL scope");
+    CHECK_CONTAINS(t->raw, "\033[0;38;5;114mEnter an HTTP/HTTPS URL scope.");
+    t->send("\x1b");
+    t->ready("URL entry canceled");
+    CHECK_CONTAINS(t->raw, "\033[0;1;38;5;221mURL entry canceled.");
+    t->send("u");
+    t->ready("Enter URL scope");
+    t->send("https://example.test/app/page\r");
+    t->ready("Explicit URL scope");
+    t->send("q");
+    t->finish(0);
+
+    auto selected = f.start();
+    f.tabs(*selected);
+    selected->send("j");
+    selected->expect([](const std::string& s) {
+        return std::regex_search(s, std::regex("> [^\\r\\n]*Second fixture"));
+    }, "second tab selected before URL edit");
+    selected->send("u");
+    selected->ready("Enter URL scope");
+    selected->expect([](const std::string& s) {
+        return s.find("Scope: https://other.test/second") != std::string::npos;
+    }, "URL editor preserves the selected tab scope");
+    selected->send("\x1b");
+    selected->ready("URL entry canceled");
+    selected->expect([](const std::string& s) {
+        return std::regex_search(s, std::regex("> [^\\r\\n]*Second fixture"));
+    }, "URL cancel restores the selected tab");
+    selected->send("q");
+    selected->finish(0);
+
+    auto missing = f.start({"--tab", "1:99"});
+    f.tabs(*missing);
+    CHECK_CONTAINS(missing->screen(), "Requested --tab not found");
+    CHECK_CONTAINS(missing->raw, "\033[0;1;38;5;221mRequested --tab not found");
+    missing->send("q");
+    missing->finish(0);
+
+    auto narrow = f.start();
+    f.tabs(*narrow);
+    narrow->send("?");
+    narrow->ready("Help / key bindings");
+    narrow->resize(16, 60);
+    narrow->expect([](const std::string& s) {
+        return s.find("h / Left") != std::string::npos;
+    }, "help at minimum size");
+    narrow->send("\x1b[6~");
+    narrow->expect([](const std::string& s) {
+        return s.find("Selected row is highlighted") != std::string::npos;
+    }, "scrolled help at minimum size");
+    narrow->send("\x1b[5~");
+    narrow->expect([](const std::string& s) {
+        return s.find("h / Left") != std::string::npos;
+    }, "page up help");
+    narrow->send("q");
+    narrow->finish(0);
+
+    auto resized = f.start();
+    f.tabs(*resized);
+    resized->send("ll");
+    resized->ready("Result [REDACTED]");
+    resized->resize(16, 80);
+    resized->send("\x1b[6~");
+    resized->expect([](const std::string& s) {
+        return s.find("\"persisted_only\"") != std::string::npos;
+    }, "scrolled result at 16 rows");
+    resized->resize(30, 100);
+    resized->expect([](const std::string& s) {
+        return s.find("\"context\"") != std::string::npos &&
+               s.find("\"ref\"") != std::string::npos;
+    }, "resize clamps result scroll to show the beginning");
+    resized->send("q");
+    resized->finish(0);
+}
+
 TEST(tui, no_color_resize_and_narrow_quit) {
     TuiFixture f;
     Env env = f.env;
