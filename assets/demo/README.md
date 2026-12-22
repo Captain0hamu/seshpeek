@@ -8,8 +8,8 @@ pyte で解釈して Pillow で描画したもの。UI のモックや架空の�
 
 ## 実測した対象
 
-- 2026-12-22、Linux/NixOS x86_64、native C17 Release build（`seshpeek 0.6.2`）。
-- Source: main `e7ab885` ベースの作業 tree（semantic TUI palette / step indicator と QA 修正差分を含む）。
+- 2026-12-22、Linux/NixOS x86_64、native C17 Release build（`seshpeek 0.6.3`）。
+- Source: main `6afe138` ベースの作業 tree（v0.6.3 release 差分を含む）。
   録画 build の binary hash は `tui.json` に記録。配布 binary との byte 同一性は主張しない。
 - Generator/tests: verification commit `7473b0a` の `tools/demo.py` / `tests/test_demo.py`。
 - nixpkgs: `e713fda5ec9fad59317d86214b1ee646a11896ea`（source の flake.lock）。
@@ -78,7 +78,7 @@ interactive generator 自体は Python 標準 library のみ。終了・捕捉�
 HTTP・実 browser・実 profile・認証検証は使わない。全 command の正常終了、既知の
 tab / URL 一致、candidate の role / provenance / 伏せ字、dummy 値の不在を検査する。
 
-Linux/NixOS x86_64 の通常 CMake Release build（`seshpeek 0.6.2`）で収録。
+Linux/NixOS x86_64 の通常 CMake Release build（`seshpeek 0.6.3`）で収録。
 106 列 × 32 行、1096 × 708 pixels、4 frames、13.2 秒。
 [`cli.json`](cli.json) に録画時の source commit / dirty 差分 hash、実 binary / generator /
 font / 合成 payload / command 出力 / screen / GIF の hash、依存 version と表示時間を記録する。

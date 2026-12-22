@@ -5,8 +5,8 @@
 実サイト手動確認の節に限り、ユーザーの明示許可を得て既存 Firefox profile を読み取った。
 実 Cookie/profile、account identity、応答 HTML は repo・検証ログへ保存していない。
 
-現行状態の目安（2026-12-21）: 公開 release は `v0.6.2`（main `613872d` / verification `7473b0a`、latest）。
-`v0.6.2` は TUI の semantic color palette と工程表示、C++17 runtime tests、MITNC-1.0 license を含む。
+現行状態の目安（2026-12-22）: 公開 release は `v0.6.2`（main `613872d` / verification `7473b0a`、latest）。
+`v0.6.3` は v0.6.2 の TUI QA 修正（status 色、横スクロール配色、help scroll、URL editor 選択保持、CLI 複数コマンド事前検証、`--diff` human 表示等）を含む。
 公開文書の index は [README.ja.md](README.ja.md)。以下の各節は実施時点の記録としてそのまま保持する。
 
 ## Release 0.6.2（TUI 配色・工程表示・C++17 tests、2026-12-21）
@@ -1869,4 +1869,14 @@ Firefox copy の bytes は native source metadata に別途記録する。
 - ローカル実測:
   - Release CTest 33/33 PASS（78.42秒）、ASan/UBSan CTest 33/33 PASS（79.62秒）。
   - 合成 TUI demo 再録画（`test_demo.py` 実 PTY/GIF 含む 11 tests PASS）。
-- 公開 v0.6.2 release asset は修正前 main `613872d` のまま。本修正は main の follow-up であり、v0.6.2 asset の再公開・再タグ付けは行っていない。
+- 公開 v0.6.2 release asset は修正前 main `613872d` のまま。本修正は v0.6.3 として release する。
+
+## Release 0.6.3 prep（TUI QA 修正 follow-up、2026-12-22）
+
+- 対象: main `6afe138` ベースの release 差分、verification `7473b0ad65a6c8361963fd35083b76af05a262e4`。
+- `release.json` / `include/bsess_brand.h` を `0.6.3`。README / BUILDING / INSTALL /
+  DARWIN_EXPERIMENTAL / demo metadata を更新。
+- ローカル実測（Linux/NixOS x86_64）:
+  - Release CTest 33/33 PASS（78.41秒）、ASan/UBSan CTest 33/33 PASS（77.39秒）。
+  - `test_demo.py` 実 PTY/GIF 11 tests PASS。合成 TUI/CLI demo を `seshpeek 0.6.3` で再録画。
+- 以降の CI / publish / asset 検証結果は Release 0.6.3 節へ追記する。

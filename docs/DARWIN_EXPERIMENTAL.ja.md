@@ -6,7 +6,7 @@ read-only Keychain adapter）、および P1〜P3 / 1.0 の新規 offline module
 （storage / sessions / passwords / artifacts）を含む。managed live は引き続き `BS_UNSUPPORTED` で拒否する。
 Linux の v11 鍵や弱い process adapter で代用しない。
 実 Chrome 専用 profile と synthetic loopback fixture 以外を使わず、既存 profile / Keychain item を変更しない。
-配布 target、既存の公開 tag / assets、[release.json](../release.json)（version `0.6.2`、supported target は `linux-x86_64`）は拡張しない。
+配布 target、既存の公開 tag / assets、[release.json](../release.json)（version `0.6.3`、supported target は `linux-x86_64`）は拡張しない。
 実 Google Chrome / 実 Keychain の native 検証は未完了で、owner @riozee の [issue #4](https://github.com/Captain0hamu/seshpeek/issues/4) で追跡する。
 
 ## 調査した一次資料
