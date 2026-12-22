@@ -5,7 +5,7 @@
 実サイト手動確認の節に限り、ユーザーの明示許可を得て既存 Firefox profile を読み取った。
 実 Cookie/profile、account identity、応答 HTML は repo・検証ログへ保存していない。
 
-現行状態の目安（2026-12-22）: 公開 release は `v0.6.2`（main `613872d` / verification `7473b0a`、latest）。
+現行状態の目安（2026-12-23）: 公開 release は `v0.6.3`（main `c704590` / verification `7473b0a`、latest）。
 `v0.6.3` は v0.6.2 の TUI QA 修正（status 色、横スクロール配色、help scroll、URL editor 選択保持、CLI 複数コマンド事前検証、`--diff` human 表示等）を含む。
 公開文書の index は [README.ja.md](README.ja.md)。以下の各節は実施時点の記録としてそのまま保持する。
 
@@ -1879,4 +1879,18 @@ Firefox copy の bytes は native source metadata に別途記録する。
 - ローカル実測（Linux/NixOS x86_64）:
   - Release CTest 33/33 PASS（78.41秒）、ASan/UBSan CTest 33/33 PASS（77.39秒）。
   - `test_demo.py` 実 PTY/GIF 11 tests PASS。合成 TUI/CLI demo を `seshpeek 0.6.3` で再録画。
-- 以降の CI / publish / asset 検証結果は Release 0.6.3 節へ追記する。
+- 固定 pair: main `c704590d46db537e85e37e656d58c9de95bd089c`、verification
+  `7473b0ad65a6c8361963fd35083b76af05a262e4`。annotated tag `v0.6.3` を push。
+- CI: main `c704590d` の workflow_dispatch `51079789614` は identity / native / portable /
+  darwin arm64・x86_64 / portability 6 構成の全 10 verification jobs success（darwin arm64 は runner 待ちの後 success）。
+  tag `v0.6.3` の workflow_dispatch `51084907941`（`publish=true` / `latest=true`）は verify 全 job と
+  `publish / publish` が success（darwin arm64 の rerun 後）。
+- 公開: GitHub Release `v0.6.3`（10 assets、draft=false、prerelease=false、latest）。
+  公開 asset を `gh release download` し、`SHA256SUMS` 9 entries 全件 OK、`PROVENANCE.txt` の source/verification SHA
+  一致、公開 binary `--version` が `seshpeek 0.6.3`、source archive に `tests/test_tui.cpp` /
+  `tests/test_tui_render.c` / `tests/test_ux.cpp` / `src/tui_render.c` と `release.json` 0.6.3 を確認。
+  `install.sh --artifact-dir` で `/tmp/opencode/release063-install` へ install し、
+  `seshpeek` / `bsess` / `seshui` の `--version` が `seshpeek 0.6.3` を返すことを確認。
+- 未検証範囲は 0.6.2 と同じ: macOS native build / 実 macOS Chrome v10 / Keychain、
+  実 KWallet5/6 daemon 経路、Windows/DPAPI、実資格情報による認証成立。macOS の CI は
+  synthetic offline tests のみで、実 Chrome / Keychain の native 検証ではない。
