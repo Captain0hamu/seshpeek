@@ -25,6 +25,10 @@ typedef struct {
     bs_tui_screen screen;
     json_t *records;
     size_t selected, first, result_scroll, result_column, help_scroll;
+    /* Cookie results render as collapsed entries; result_expanded is 0 when
+     * all are folded, otherwise the expanded cookie index + 1. */
+    const json_t *result_data;
+    size_t result_selected, result_expanded;
     const char *browser, *scope, *status, *result, *url_input;
     unsigned columns, lines;
     bs_tui_status_kind status_kind;
@@ -33,6 +37,10 @@ typedef struct {
 
 /* Render only. Untrusted metadata must never be interpreted as terminal control. */
 void bs_tui_render(FILE *out, const bs_tui_view *view);
+/* Shared result layout metrics for scrolling and cookie navigation. */
+size_t bs_tui_result_line_count(const bs_tui_view *view);
+size_t bs_tui_result_width(const bs_tui_view *view);
+size_t bs_tui_result_cookie_line(const bs_tui_view *view, size_t index);
 int bs_tui_run(const bs_options *options, bs_error *error);
 
 #endif

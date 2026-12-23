@@ -25,6 +25,8 @@
 ![合成データだけを使った seshui の実操作](assets/demo/tui.gif)
 
 TUI は値を既定で伏せ、`?` で操作説明を表示します。
+Cookie 結果は Cookie ごとに折りたたんで表示し、`l` / `Right` / `Enter` で選択中の Cookie の
+`{ ... }` 内容だけを展開します。`j` / `k` で Cookie を移動し、展開中の Cookie から移動すると折りたたみます。
 画面上部に現在の工程（Browser → Profile → Tabs → Item → Result）を表示し、
 ref / title / URL / value / warning を意味別の色で区別します。選択行は背景色で強調し、
 `--color never`・`NO_COLOR`・`TERM=dumb` を尊重します。

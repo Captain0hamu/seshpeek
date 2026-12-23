@@ -34,7 +34,7 @@ typedef struct {
     char url_input[4097];
     bs_tui_screen url_return;
     const char *backend;
-    json_t *profiles, *tabs, *browsers, *actions;
+    json_t *profiles, *tabs, *browsers, *actions, *result_data;
     size_t tab_selected;
     bs_tui_view view;
     bs_tui_job job;
@@ -122,11 +122,85 @@ static void set_error_status(tui_state *state, const char *message)
 static void clear_result(tui_state *state)
 {
     wipe_free(&state->result);
+    json_decref(state->result_data);
+    state->result_data = NULL;
     state->view.result = NULL;
+    state->view.result_data = NULL;
+    state->view.result_selected = 0;
+    state->view.result_expanded = 0;
     state->view.result_scroll = 0;
     state->view.result_column = 0;
     state->view.redacted = true;
     state->last_result = REQUEST_NONE;
+}
+
+static json_t *result_cookies(const tui_state *state)
+{
+    if (!state->result_data || !json_is_object(state->result_data))
+        return NULL;
+    json_t *cookies = json_object_get(state->result_data, "cookies");
+    return json_is_array(cookies) ? cookies : NULL;
+}
+
+static size_t result_cookie_count(const tui_state *state)
+{
+    json_t *cookies = result_cookies(state);
+    return cookies ? json_array_size(cookies) : 0;
+}
+
+static void keep_result_line_visible(tui_state *state, size_t line)
+{
+    size_t capacity = state->view.lines > 10 ? state->view.lines - 10 : 1;
+    size_t lines = bs_tui_result_line_count(&state->view);
+    size_t maximum = lines > capacity ? lines - capacity : 0;
+    if (line < state->view.result_scroll)
+        state->view.result_scroll = line;
+    else if (line - state->view.result_scroll >= capacity)
+        state->view.result_scroll = line - capacity + 1;
+    if (state->view.result_scroll > maximum)
+        state->view.result_scroll = maximum;
+}
+
+static void set_cookie_status(tui_state *state, bool expanded)
+{
+    if (state->options.redact)
+        set_status(state, expanded
+                              ? "Cookie expanded (locked by --redact). l/Enter folds; j/k selects."
+                              : "Cookie folded. j/k selects; l/Enter expands.");
+    else if (state->view.redacted)
+        set_status(state,
+                   expanded ? "Cookie expanded (redacted). l/Enter folds; v reveals values."
+                            : "Cookie folded. j/k selects; l/Enter expands; v reveals values.");
+    else
+        set_status(state,
+                   expanded ? "Cookie expanded (values visible). l/Enter folds; v redacts."
+                            : "Cookie folded. j/k selects; l/Enter expands; v redacts.");
+}
+
+static void focus_result_cookie(tui_state *state, bool expanded)
+{
+    size_t count = result_cookie_count(state);
+    if (!count) {
+        state->view.result_selected = 0;
+        state->view.result_expanded = 0;
+        return;
+    }
+    if (state->view.result_selected >= count)
+        state->view.result_selected = count - 1;
+    if (state->view.result_expanded > count)
+        state->view.result_expanded = 0;
+    size_t capacity = state->view.lines > 10 ? state->view.lines - 10 : 1;
+    size_t lines = bs_tui_result_line_count(&state->view);
+    size_t maximum = lines > capacity ? lines - capacity : 0;
+    if (expanded && state->view.result_expanded) {
+        size_t line =
+            bs_tui_result_cookie_line(&state->view, state->view.result_expanded - 1);
+        state->view.result_scroll = line < maximum ? line : maximum;
+    } else {
+        size_t line = bs_tui_result_cookie_line(&state->view, state->view.result_selected);
+        keep_result_line_visible(state, line);
+    }
+    set_cookie_status(state, expanded && state->view.result_expanded);
 }
 
 static void clear_typed_url(tui_state *state)
@@ -305,7 +379,13 @@ static bool show_result(tui_state *state, json_t *data)
         return false;
     }
     wipe_free(&state->result);
+    json_decref(state->result_data);
+    state->result_data = json_incref(data);
     state->result = text;
+    state->view.result = state->result;
+    state->view.result_data = state->result_data;
+    state->view.result_selected = 0;
+    state->view.result_expanded = 0;
     state->view.result_scroll = 0;
     state->view.result_column = 0;
     state->view.screen = BS_TUI_RESULT;
@@ -512,6 +592,14 @@ static void select_record(tui_state *state)
             state->view.screen = BS_TUI_RESULT;
             (void)begin_job(state, selected == 1 ? REQUEST_SESSION : REQUEST_COOKIES, true);
         }
+    } else if (state->view.screen == BS_TUI_RESULT && result_cookie_count(state)) {
+        size_t count = result_cookie_count(state);
+        if (state->view.result_selected >= count)
+            state->view.result_selected = 0;
+        size_t selected = state->view.result_selected;
+        bool expand = state->view.result_expanded != selected + 1;
+        state->view.result_expanded = expand ? selected + 1 : 0;
+        focus_result_cookie(state, expand);
     } else
         set_status(state, "s session | c cookies reads this scope; h returns to items, then tabs.");
 }
@@ -526,10 +614,25 @@ static void navigate(tui_state *state, int direction, bool page)
         maximum = BS_TUI_HELP_LINE_COUNT > capacity ? BS_TUI_HELP_LINE_COUNT - capacity : 0;
         position = &state->view.help_scroll;
     } else if (state->view.screen == BS_TUI_RESULT) {
-        maximum = state->result ? 1 : 0;
-        for (const char *p = state->result; p && *p; ++p)
-            if (*p == '\n')
-                ++maximum;
+        size_t cookies = result_cookie_count(state);
+        if (cookies && !page) {
+            size_t selected = state->view.result_selected < cookies ? state->view.result_selected
+                                                                    : cookies - 1;
+            if (direction < 0)
+                selected = selected > 0 ? selected - 1 : 0;
+            else
+                selected = selected + 1 < cookies ? selected + 1 : cookies - 1;
+            state->view.result_selected = selected;
+            bool expanded = state->view.result_expanded == selected + 1;
+            if (state->view.result_expanded && !expanded)
+                state->view.result_expanded = 0;
+            size_t line = bs_tui_result_cookie_line(&state->view, selected);
+            keep_result_line_visible(state, line);
+            set_cookie_status(state, expanded);
+            state->dirty = true;
+            return;
+        }
+        maximum = bs_tui_result_line_count(&state->view);
         maximum = maximum > capacity ? maximum - capacity : 0;
         position = &state->view.result_scroll;
     } else {
@@ -691,17 +794,7 @@ static void key(tui_state *state, unsigned char value)
             action_menu(state);
     } else if ((value == '[' || value == ']' || value == '0') &&
                state->view.screen == BS_TUI_RESULT) {
-        size_t maximum = 0, length = 0;
-        for (const char *p = state->result; p && *p; ++p) {
-            if (*p == '\n') {
-                if (length > maximum)
-                    maximum = length;
-                length = 0;
-            } else
-                ++length;
-        }
-        if (length > maximum)
-            maximum = length;
+        size_t maximum = bs_tui_result_width(&state->view);
         maximum = maximum > 0 ? maximum - 1 : 0;
         size_t *column = &state->view.result_column;
         if (value == '0')
@@ -756,11 +849,10 @@ static void draw(tui_state *state)
         state->view.first = state->view.selected;
     if (state->view.selected - state->view.first >= capacity)
         state->view.first = state->view.selected - capacity + 1;
-    if (state->view.screen == BS_TUI_RESULT && state->result) {
-        size_t lines = 1;
-        for (const char *p = state->result; *p; ++p)
-            if (*p == '\n')
-                ++lines;
+    state->view.result = state->result;
+    state->view.result_data = state->result_data;
+    if (state->view.screen == BS_TUI_RESULT && (state->result || state->result_data)) {
+        size_t lines = bs_tui_result_line_count(&state->view);
         size_t maximum = lines > capacity ? lines - capacity : 0;
         if (state->view.result_scroll > maximum)
             state->view.result_scroll = maximum;
@@ -774,7 +866,6 @@ static void draw(tui_state *state)
     }
     state->view.status_kind = state->status_kind;
     state->view.records = screen_records(state);
-    state->view.result = state->result;
     state->view.browser = state->view.screen == BS_TUI_BROWSERS ? "choose a browser"
                           : state->browser                      ? state->browser
                           : state->instance                     ? "auto (managed)"

@@ -112,6 +112,8 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
             "q "
             "quit.\n"
             "Values start redacted. --redact locks redaction; v cannot override it.\n"
+            "Cookie results start collapsed per cookie; l/Right/Enter expands or folds the "
+            "selected cookie's { ... } contents.\n"
             "[/] scroll long result lines horizontally; 0 resets the horizontal position.\n"
             "Step indicator and semantic colors distinguish ref/title/URL/value/warning;\n"
             "selected row is highlighted. --color never, NO_COLOR and TERM=dumb disable SGR.\n"

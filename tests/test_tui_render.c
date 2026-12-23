@@ -296,6 +296,139 @@ static void horizontal_results(void)
     free(s);
 }
 
+static void cookie_results(void)
+{
+    json_error_t error;
+    json_t *data = json_loads(
+        "{\"url\":\"https://example.test/app\",\"schema_version\":1,"
+        "\"cookies\":["
+        "{\"name\":\"sessionid\",\"value\":\"[redacted]\",\"domain\":\".example.test\","
+        "\"path\":\"/\",\"secure\":true,\"http_only\":true,\"applicability\":\"unknown\"},"
+        "{\"name\":\"theme\",\"value\":\"0123456789TAIL\",\"domain\":\"example.test\","
+        "\"path\":\"/app\",\"secure\":false}"
+        "]}",
+        9, &error);
+    assert(data);
+    bs_tui_view view = {.screen = BS_TUI_RESULT,
+                        .columns = 80,
+                        .lines = 24,
+                        .redacted = true,
+                        .result_data = data};
+    char *plain = render(&view);
+    assert(strstr(plain, "> { \"name\": \"sessionid\", \"domain\": \".example.test\", "
+                         "\"path\": \"/\" }"));
+    assert(strstr(plain, "    { \"name\": \"theme\", \"domain\": \"example.test\", "
+                         "\"path\": \"/app\" }"));
+    assert(strstr(plain, "  \"cookies\": ["));
+    assert(strstr(plain, "  \"schema_version\": 1"));
+    assert(!strstr(plain, "\"value\""));
+    assert(!strstr(plain, "\"secure\""));
+    assert(!strstr(plain, "\"applicability\""));
+    assert(!strstr(plain, "0123456789TAIL"));
+    assert(strstr(plain, "5/5 Result"));
+    bounded(plain, 80, 24, false);
+    assert(bs_tui_result_line_count(&view) == 8);
+    assert(bs_tui_result_cookie_line(&view, 0) == 2);
+    assert(bs_tui_result_cookie_line(&view, 1) == 3);
+    free(plain);
+
+    view.color = true;
+    char *colored = render(&view);
+    assert(strstr(colored, "\033[1;38;5;141;48;5;53m  "));
+    assert(strstr(colored, "\033[0;1;38;5;255;48;5;53m\"sessionid\""));
+    assert(strstr(colored, "\033[0;38;5;114;48;5;53m\".example.test\""));
+    {
+        char *stripped = strip_sgr(colored);
+        view.color = false;
+        char *mono = render(&view);
+        assert(!strcmp(stripped, mono));
+        free(stripped);
+        free(mono);
+    }
+    bounded(colored, 80, 24, true);
+    free(colored);
+
+    view.color = false;
+    view.result_selected = 1;
+    plain = render(&view);
+    assert(strstr(plain, "    { \"name\": \"sessionid\""));
+    assert(strstr(plain, "  > { \"name\": \"theme\""));
+    bounded(plain, 80, 24, false);
+    free(plain);
+
+    view.result_selected = 0;
+    view.result_expanded = 1;
+    plain = render(&view);
+    assert(strstr(plain, "  > { \"name\": \"sessionid\", \"domain\": \".example.test\", "
+                         "\"path\": \"/\","));
+    assert(strstr(plain, "\"applicability\": \"unknown\""));
+    assert(strstr(plain, "\"http_only\": true"));
+    assert(strstr(plain, "\"secure\": true"));
+    assert(strstr(plain, "\"value\": \"[redacted]\""));
+    assert(strstr(plain, "    { \"name\": \"theme\""));
+    assert(!strstr(plain, "0123456789TAIL"));
+    assert(strstr(plain, "      \"value\": \"[redacted]\""));
+    assert(bs_tui_result_line_count(&view) == 13);
+    assert(bs_tui_result_cookie_line(&view, 1) == 8);
+    bounded(plain, 80, 24, false);
+    free(plain);
+
+    view.result_expanded = 2;
+    plain = render(&view);
+    assert(strstr(plain, "  > { \"name\": \"sessionid\""));
+    assert(strstr(plain, "    { \"name\": \"theme\", \"domain\": \"example.test\", "
+                         "\"path\": \"/app\","));
+    assert(strstr(plain, "\"value\": \"0123456789TAIL\""));
+    assert(strstr(plain, "\"secure\": false"));
+    assert(!strstr(plain, "\"applicability\""));
+    bounded(plain, 80, 24, false);
+    free(plain);
+
+    size_t width = bs_tui_result_width(&view);
+    assert(width > 60);
+    view.result_column = 26;
+    plain = render(&view);
+    assert(strstr(plain, "< "));
+    assert(strstr(plain, "TAIL\""));
+    bounded(plain, 80, 24, false);
+    free(plain);
+    view.result_column = 0;
+
+    view.result_expanded = 0;
+    view.result_selected = 1;
+    view.result_scroll = 2;
+    plain = render(&view);
+    assert(strstr(plain, "\033[7;1H    { \"name\": \"sessionid\""));
+    assert(strstr(plain, "\033[8;1H  > { \"name\": \"theme\""));
+    bounded(plain, 80, 24, false);
+    free(plain);
+
+    view.result_scroll = 0;
+    view.result_selected = 0;
+    view.result_data = json_loads("{\"cookies\":[],\"schema_version\":1}", 0, &error);
+    assert(view.result_data);
+    plain = render(&view);
+    assert(strstr(plain, "  \"cookies\": [],"));
+    assert(!strstr(plain, "> {"));
+    bounded(plain, 80, 24, false);
+    free(plain);
+    json_decref((json_t *)view.result_data);
+
+    view.result_data = json_loads(
+        "{\"cookies\":[{\"name\":\"\\u001b[99H\",\"domain\":\"example.test\","
+        "\"path\":\"/\",\"value\":\"[redacted]\"}]}",
+        0, &error);
+    assert(view.result_data);
+    view.result_expanded = 1;
+    plain = render(&view);
+    assert(strstr(plain, "\\u001B[99H"));
+    assert(!strstr(plain, "\x1b[99H"));
+    bounded(plain, 80, 24, false);
+    free(plain);
+    json_decref((json_t *)view.result_data);
+    json_decref(data);
+}
+
 static void url_input(void)
 {
     bs_tui_view view = {.screen = BS_TUI_URL, .columns = 80, .lines = 24,
@@ -325,6 +458,7 @@ int main(void)
     palette();
     menus();
     horizontal_results();
+    cookie_results();
     url_input();
     json_t *records = json_array();
     assert(records);

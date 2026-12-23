@@ -376,6 +376,490 @@ static void json_text(tui_line *line, const char *s, size_t length, size_t offse
     }
 }
 
+/* Structured cookie results keep the existing result envelope but replace each
+ * cookie object with a one-line summary. Only the selected cookie can be opened
+ * to show its full object fields. The same line stream feeds rendering and the
+ * controller's scroll/selection metrics so they cannot drift apart. */
+typedef bool (*result_line_emit)(const char *line, size_t length, bool selected,
+                                 size_t cookie, bool header, void *context);
+
+typedef struct {
+    char *data;
+    size_t length, capacity;
+} result_buffer;
+
+static bool result_buffer_reserve(result_buffer *buffer, size_t extra)
+{
+    if (extra > SIZE_MAX - buffer->length - 1)
+        return false;
+    size_t needed = buffer->length + extra + 1;
+    if (needed <= buffer->capacity)
+        return true;
+    size_t capacity = buffer->capacity ? buffer->capacity : 256;
+    while (capacity < needed) {
+        if (capacity > SIZE_MAX / 2) {
+            capacity = needed;
+            break;
+        }
+        capacity *= 2;
+    }
+    char *grown = realloc(buffer->data, capacity);
+    if (!grown)
+        return false;
+    buffer->data = grown;
+    buffer->capacity = capacity;
+    return true;
+}
+
+static bool result_buffer_append_n(result_buffer *buffer, const char *text, size_t length)
+{
+    if (!result_buffer_reserve(buffer, length))
+        return false;
+    memcpy(buffer->data + buffer->length, text, length);
+    buffer->length += length;
+    buffer->data[buffer->length] = '\0';
+    return true;
+}
+
+static bool result_buffer_append(result_buffer *buffer, const char *text)
+{
+    return result_buffer_append_n(buffer, text, strlen(text));
+}
+
+static bool result_buffer_indent(result_buffer *buffer, size_t spaces)
+{
+    static const char spaces_text[] = "                                ";
+    while (spaces) {
+        size_t chunk = spaces < sizeof spaces_text - 1 ? spaces : sizeof spaces_text - 1;
+        if (!result_buffer_append_n(buffer, spaces_text, chunk))
+            return false;
+        spaces -= chunk;
+    }
+    return true;
+}
+
+static void result_buffer_clear(result_buffer *buffer)
+{
+    buffer->length = 0;
+    if (buffer->data)
+        buffer->data[0] = '\0';
+}
+
+static bool result_buffer_key(result_buffer *buffer, const char *key)
+{
+    json_t *value = json_string(key);
+    if (!value)
+        return false;
+    char *text = json_dumps(value, JSON_ENCODE_ANY | JSON_ENSURE_ASCII);
+    json_decref(value);
+    if (!text)
+        return false;
+    bool ok = result_buffer_append(buffer, text);
+    free(text);
+    return ok;
+}
+
+static char *result_dump_value(const json_t *value)
+{
+    size_t flags = JSON_ENSURE_ASCII;
+    if (json_is_object(value) || json_is_array(value))
+        flags |= JSON_INDENT(2) | JSON_SORT_KEYS;
+    else
+        flags |= JSON_ENCODE_ANY;
+    return json_dumps(value, flags);
+}
+
+typedef struct structured_result {
+    const bs_tui_view *view;
+    result_line_emit emit;
+    void *context;
+    result_buffer buffer;
+    bool failed;
+} structured_result;
+
+static bool gen_emit(struct structured_result *gen, bool selected, size_t cookie, bool header)
+{
+    const char *line = gen->buffer.data ? gen->buffer.data : "";
+    if (!gen->emit(line, gen->buffer.length, selected, cookie, header, gen->context))
+        return false;
+    result_buffer_clear(&gen->buffer);
+    return true;
+}
+
+static bool gen_emit_plain(struct structured_result *gen, const char *text, bool selected,
+                           size_t cookie, bool header)
+{
+    result_buffer_clear(&gen->buffer);
+    if (!result_buffer_append(&gen->buffer, text)) {
+        gen->failed = true;
+        return false;
+    }
+    return gen_emit(gen, selected, cookie, header);
+}
+
+static bool gen_value_lines(struct structured_result *gen, size_t indent, const char *key,
+                            const json_t *value, bool comma, size_t cookie)
+{
+    char *text = result_dump_value(value);
+    if (!text) {
+        gen->failed = true;
+        return false;
+    }
+    const char *cursor = text;
+    bool first = true;
+    bool ok = true;
+    for (;;) {
+        const char *newline = strchr(cursor, '\n');
+        size_t length = newline ? (size_t)(newline - cursor) : strlen(cursor);
+        bool last = newline == NULL;
+        result_buffer_clear(&gen->buffer);
+        if (!result_buffer_indent(&gen->buffer, indent) ||
+            (first && key &&
+             (!result_buffer_key(&gen->buffer, key) ||
+              !result_buffer_append(&gen->buffer, ": "))) ||
+            !result_buffer_append_n(&gen->buffer, cursor, length) ||
+            (last && comma && !result_buffer_append(&gen->buffer, ","))) {
+            gen->failed = true;
+            ok = false;
+            break;
+        }
+        if (!gen_emit(gen, false, cookie, false)) {
+            ok = false;
+            break;
+        }
+        if (last)
+            break;
+        first = false;
+        cursor = newline + 1;
+    }
+    free(text);
+    return ok;
+}
+
+static int compare_result_keys(const void *left, const void *right)
+{
+    const char *a = *(const char *const *)left;
+    const char *b = *(const char *const *)right;
+    return strcmp(a, b);
+}
+
+static bool sorted_result_keys(json_t *object, const char ***out, size_t *count)
+{
+    *out = NULL;
+    *count = 0;
+    if (!json_is_object(object))
+        return false;
+    size_t size = json_object_size(object);
+    if (!size)
+        return true;
+    const char **keys = malloc(size * sizeof *keys);
+    if (!keys)
+        return false;
+    size_t used = 0;
+    void *iter = json_object_iter(object);
+    while (iter && used < size) {
+        keys[used++] = json_object_iter_key(iter);
+        iter = json_object_iter_next(object, iter);
+    }
+    if (used != size) {
+        free(keys);
+        return false;
+    }
+    qsort(keys, size, sizeof *keys, compare_result_keys);
+    *out = keys;
+    *count = size;
+    return true;
+}
+
+static bool cookie_summary_key(const char *key)
+{
+    return !strcmp(key, "name") || !strcmp(key, "domain") || !strcmp(key, "path");
+}
+
+static bool gen_cookie_summary_body(result_buffer *buffer, const json_t *cookie)
+{
+    static const char *const keys[] = {"name", "domain", "path"};
+    if (!result_buffer_append(buffer, "{ "))
+        return false;
+    for (size_t i = 0; i < sizeof keys / sizeof keys[0]; ++i) {
+        if (i && !result_buffer_append(buffer, ", "))
+            return false;
+        if (!result_buffer_key(buffer, keys[i]) || !result_buffer_append(buffer, ": "))
+            return false;
+        json_t *value = json_object_get(cookie, keys[i]);
+        char *text = json_dumps(value ? value : json_null(),
+                                JSON_ENCODE_ANY | JSON_ENSURE_ASCII);
+        if (!text)
+            return false;
+        bool ok = result_buffer_append(buffer, text);
+        free(text);
+        if (!ok)
+            return false;
+    }
+    return true;
+}
+
+static bool gen_cookie_entry(struct structured_result *gen, const json_t *cookie, size_t index,
+                             size_t count, bool selected)
+{
+    bool last = index + 1 == count;
+    bool expanded = gen->view->result_expanded == index + 1;
+    const char *prefix = selected ? "  > " : "    ";
+    if (!json_is_object(cookie)) {
+        char *text = json_dumps(cookie, JSON_ENCODE_ANY | JSON_ENSURE_ASCII);
+        if (!text) {
+            gen->failed = true;
+            return false;
+        }
+        result_buffer_clear(&gen->buffer);
+        bool ok = result_buffer_append(&gen->buffer, prefix) &&
+                  result_buffer_append(&gen->buffer, text) &&
+                  (last || result_buffer_append(&gen->buffer, ","));
+        free(text);
+        if (!ok) {
+            gen->failed = true;
+            return false;
+        }
+        return gen_emit(gen, selected, index, true);
+    }
+    if (!expanded) {
+        result_buffer_clear(&gen->buffer);
+        if (!result_buffer_append(&gen->buffer, prefix) ||
+            !gen_cookie_summary_body(&gen->buffer, cookie) ||
+            !result_buffer_append(&gen->buffer, " }") ||
+            (!last && !result_buffer_append(&gen->buffer, ","))) {
+            gen->failed = true;
+            return false;
+        }
+        return gen_emit(gen, selected, index, true);
+    }
+    const char **keys = NULL;
+    size_t key_count = 0;
+    if (!sorted_result_keys((json_t *)cookie, &keys, &key_count)) {
+        gen->failed = true;
+        return false;
+    }
+    size_t remaining = 0;
+    for (size_t i = 0; i < key_count; ++i)
+        if (!cookie_summary_key(keys[i]))
+            ++remaining;
+    result_buffer_clear(&gen->buffer);
+    if (!result_buffer_append(&gen->buffer, prefix) ||
+        !gen_cookie_summary_body(&gen->buffer, cookie) ||
+        !result_buffer_append(&gen->buffer, remaining ? "," : " }") ||
+        (!remaining && !last && !result_buffer_append(&gen->buffer, ","))) {
+        free(keys);
+        gen->failed = true;
+        return false;
+    }
+    if (!gen_emit(gen, selected, index, true)) {
+        free(keys);
+        return false;
+    }
+    bool ok = true;
+    for (size_t i = 0; i < key_count && ok; ++i) {
+        if (cookie_summary_key(keys[i]))
+            continue;
+        --remaining;
+        ok = gen_value_lines(gen, 6, keys[i], json_object_get(cookie, keys[i]), remaining > 0,
+                             index);
+    }
+    if (ok && remaining == 0) {
+        result_buffer_clear(&gen->buffer);
+        if (!result_buffer_append(&gen->buffer, "    }") ||
+            (!last && !result_buffer_append(&gen->buffer, ","))) {
+            gen->failed = true;
+            ok = false;
+        } else if (!gen_emit(gen, false, index, false)) {
+            ok = false;
+        }
+    }
+    free(keys);
+    return ok;
+}
+
+static bool gen_cookie_array(struct structured_result *gen, const json_t *cookies, bool comma)
+{
+    size_t count = json_array_size(cookies);
+    if (!count)
+        return gen_value_lines(gen, 2, "cookies", cookies, comma, SIZE_MAX);
+    if (!gen_emit_plain(gen, "  \"cookies\": [", false, SIZE_MAX, false))
+        return false;
+    for (size_t i = 0; i < count; ++i) {
+        json_t *cookie = json_array_get(cookies, i);
+        if (!gen_cookie_entry(gen, cookie, i, count, i == gen->view->result_selected))
+            return false;
+    }
+    result_buffer_clear(&gen->buffer);
+    if (!result_buffer_append(&gen->buffer, "  ]") ||
+        (comma && !result_buffer_append(&gen->buffer, ","))) {
+        gen->failed = true;
+        return false;
+    }
+    return gen_emit(gen, false, SIZE_MAX, false);
+}
+
+static bool has_cookie_result(const bs_tui_view *view)
+{
+    if (!view || !view->result_data || !json_is_object((json_t *)view->result_data))
+        return false;
+    json_t *cookies = json_object_get(view->result_data, "cookies");
+    return json_is_array(cookies);
+}
+
+static bool structured_result_lines(const bs_tui_view *view, result_line_emit emit, void *context)
+{
+    json_t *data = view ? (json_t *)view->result_data : NULL;
+    json_t *cookies = data && json_is_object(data) ? json_object_get(data, "cookies") : NULL;
+    if (!json_is_array(cookies))
+        return false;
+    structured_result gen = {.view = view, .emit = emit, .context = context};
+    const char **keys = NULL;
+    size_t key_count = 0;
+    bool ok = sorted_result_keys(data, &keys, &key_count);
+    if (!ok)
+        return false;
+    if (!gen_emit_plain(&gen, "{", false, SIZE_MAX, false))
+        ok = false;
+    for (size_t i = 0; ok && i < key_count; ++i) {
+        const char *key = keys[i];
+        json_t *value = json_object_get(data, key);
+        bool comma = i + 1 < key_count;
+        if (!strcmp(key, "cookies") && json_is_array(value))
+            ok = gen_cookie_array(&gen, value, comma);
+        else
+            ok = gen_value_lines(&gen, 2, key, value, comma, SIZE_MAX);
+    }
+    if (ok && !gen_emit_plain(&gen, "}", false, SIZE_MAX, false))
+        ok = false;
+    free(keys);
+    free(gen.buffer.data);
+    return ok;
+}
+
+typedef struct {
+    size_t lines, width;
+} result_measure;
+
+static bool measure_result_line(const char *line, size_t length, bool selected, size_t cookie,
+                                bool header, void *context)
+{
+    (void)line;
+    (void)selected;
+    (void)cookie;
+    (void)header;
+    result_measure *measure = context;
+    ++measure->lines;
+    if (length > measure->width)
+        measure->width = length;
+    return true;
+}
+
+size_t bs_tui_result_line_count(const bs_tui_view *view)
+{
+    if (!view)
+        return 0;
+    if (has_cookie_result(view)) {
+        result_measure measure = {0};
+        structured_result_lines(view, measure_result_line, &measure);
+        return measure.lines;
+    }
+    if (!view->result)
+        return 0;
+    size_t lines = 1;
+    for (const char *p = view->result; *p; ++p)
+        if (*p == '\n')
+            ++lines;
+    return lines;
+}
+
+size_t bs_tui_result_width(const bs_tui_view *view)
+{
+    if (!view)
+        return 0;
+    if (has_cookie_result(view)) {
+        result_measure measure = {0};
+        structured_result_lines(view, measure_result_line, &measure);
+        return measure.width;
+    }
+    if (!view->result)
+        return 0;
+    size_t maximum = 0, length = 0;
+    for (const char *p = view->result; *p; ++p) {
+        if (*p == '\n') {
+            if (length > maximum)
+                maximum = length;
+            length = 0;
+        } else
+            ++length;
+    }
+    if (length > maximum)
+        maximum = length;
+    return maximum;
+}
+
+typedef struct {
+    size_t target, line, found;
+    bool have;
+} cookie_line_search;
+
+static bool find_cookie_line(const char *line, size_t length, bool selected, size_t cookie,
+                             bool header, void *context)
+{
+    (void)line;
+    (void)length;
+    (void)selected;
+    cookie_line_search *search = context;
+    if (header && cookie == search->target) {
+        search->found = search->line;
+        search->have = true;
+        return false;
+    }
+    ++search->line;
+    return true;
+}
+
+size_t bs_tui_result_cookie_line(const bs_tui_view *view, size_t index)
+{
+    if (!view || !has_cookie_result(view))
+        return 0;
+    cookie_line_search search = {.target = index};
+    structured_result_lines(view, find_cookie_line, &search);
+    return search.have ? search.found : 0;
+}
+
+typedef struct {
+    FILE *out;
+    const bs_tui_view *view;
+    unsigned columns, capacity;
+    size_t scroll, rendered, current;
+} structured_render;
+
+static bool render_cookie_line(const char *line_text, size_t length, bool selected, size_t cookie,
+                               bool header, void *context)
+{
+    (void)cookie;
+    (void)header;
+    structured_render *render = context;
+    if (render->current++ < render->scroll)
+        return true;
+    if (render->rendered >= render->capacity)
+        return false;
+    tui_line line = line_new(render->columns, render->view->color, selected);
+    size_t offset = render->view->result_column < length ? render->view->result_column : length;
+    if (render->view->result_column) {
+        set_style(&line, S_DIM);
+        text(&line, "< ");
+    }
+    if (length > offset)
+        json_text(&line, line_text, length, offset);
+    if (length - offset > 4096)
+        line.clipped = true;
+    draw(render->out, (unsigned)(7 + render->rendered), &line);
+    ++render->rendered;
+    return true;
+}
+
 static const char *status_style(const bs_tui_view *view)
 {
     if (view->busy || view->status_kind == BS_TUI_STATUS_BUSY)
@@ -504,7 +988,7 @@ void bs_tui_render(FILE *out, const bs_tui_view *view)
             "h / Left            Back (discard extracted values)",
             "j / Down | k / Up   Move down / up / scroll result",
             "[/] horizontal | 0 reset (result only)",
-            "l / Right / Enter   Select / extraction items / details",
+            "l / Right / Enter   Select / expand cookie / details",
             "b browser (clear scope/values) | e extraction items",
             "r refresh | ? close help | q quit",
             "s session | c cookies | v values (result only)",
@@ -586,40 +1070,49 @@ void bs_tui_render(FILE *out, const bs_tui_view *view)
         label(out, 9, columns, "q/h/b and other printable keys enter text, not commands.",
               view->color, S_DIM);
     } else if (view->screen == BS_TUI_RESULT) {
-        const char *cursor = view->result
-                                 ? view->result
-                                 : view->busy
-                                       ? "Loading result..."
-                                       : "No result. Use e to choose an extraction item.";
-        for (size_t skip = 0; skip < view->result_scroll && *cursor; ++skip) {
-            const char *next = strchr(cursor, '\n');
-            cursor = next ? next + 1 : cursor + strlen(cursor);
-        }
-        for (unsigned i = 0; i < capacity && *cursor; ++i) {
-            const char *end = strchr(cursor, '\n');
-            size_t length = end ? (size_t)(end - cursor) : strlen(cursor);
-            size_t offset = view->result_column < length ? view->result_column : length;
-            line = line_new(columns, view->color, false);
-            if (view->result_column) {
-                set_style(&line, S_DIM);
-                text(&line, "< ");
+        if (has_cookie_result(view)) {
+            structured_render render = {.out = out,
+                                        .view = view,
+                                        .columns = columns,
+                                        .capacity = capacity,
+                                        .scroll = view->result_scroll};
+            structured_result_lines(view, render_cookie_line, &render);
+        } else {
+            const char *cursor = view->result
+                                     ? view->result
+                                     : view->busy
+                                           ? "Loading result..."
+                                           : "No result. Use e to choose an extraction item.";
+            for (size_t skip = 0; skip < view->result_scroll && *cursor; ++skip) {
+                const char *next = strchr(cursor, '\n');
+                cursor = next ? next + 1 : cursor + strlen(cursor);
             }
-            size_t shown = length > offset && length - offset < 4096 ? length - offset : 4096;
-            if (view->result) {
-                if (shown) {
-                    json_text(&line, cursor, length, offset);
+            for (unsigned i = 0; i < capacity && *cursor; ++i) {
+                const char *end = strchr(cursor, '\n');
+                size_t length = end ? (size_t)(end - cursor) : strlen(cursor);
+                size_t offset = view->result_column < length ? view->result_column : length;
+                line = line_new(columns, view->color, false);
+                if (view->result_column) {
+                    set_style(&line, S_DIM);
+                    text(&line, "< ");
                 }
-            } else {
-                set_style(&line, view->busy ? S_BUSY : S_WARN);
-                text_n(&line, cursor + offset, shown);
+                size_t shown = length > offset && length - offset < 4096 ? length - offset : 4096;
+                if (view->result) {
+                    if (shown) {
+                        json_text(&line, cursor, length, offset);
+                    }
+                } else {
+                    set_style(&line, view->busy ? S_BUSY : S_WARN);
+                    text_n(&line, cursor + offset, shown);
+                }
+                /* A line delimiter is layout, never user-controlled terminal output. */
+                if (length - offset > 4096)
+                    line.clipped = true;
+                draw(out, 7 + i, &line);
+                if (!end)
+                    break;
+                cursor = end + 1;
             }
-            /* A line delimiter is layout, never user-controlled terminal output. */
-            if (length - offset > 4096)
-                line.clipped = true;
-            draw(out, 7 + i, &line);
-            if (!end)
-                break;
-            cursor = end + 1;
         }
     } else {
         size_t count = json_array_size(view->records);

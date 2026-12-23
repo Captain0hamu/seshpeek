@@ -5,8 +5,8 @@
 実サイト手動確認の節に限り、ユーザーの明示許可を得て既存 Firefox profile を読み取った。
 実 Cookie/profile、account identity、応答 HTML は repo・検証ログへ保存していない。
 
-現行状態の目安（2026-12-23）: 公開 release は `v0.6.3`（main `c704590` / verification `7473b0a`、latest）。
-`v0.6.3` は v0.6.2 の TUI QA 修正（status 色、横スクロール配色、help scroll、URL editor 選択保持、CLI 複数コマンド事前検証、`--diff` human 表示等）を含む。
+現行状態の目安（2026-12-24）: 公開 release は `v0.6.3`（main `c704590` / verification `7473b0a`、latest）。
+`v0.6.4` は `seshui` の Cookie 結果折りたたみ表示（Cookie ごとの要約、選択 Cookie のみ展開）を含む。
 公開文書の index は [README.ja.md](README.ja.md)。以下の各節は実施時点の記録としてそのまま保持する。
 
 ## Release 0.6.2（TUI 配色・工程表示・C++17 tests、2026-12-21）
@@ -1894,3 +1894,21 @@ Firefox copy の bytes は native source metadata に別途記録する。
 - 未検証範囲は 0.6.2 と同じ: macOS native build / 実 macOS Chrome v10 / Keychain、
   実 KWallet5/6 daemon 経路、Windows/DPAPI、実資格情報による認証成立。macOS の CI は
   synthetic offline tests のみで、実 Chrome / Keychain の native 検証ではない。
+
+## TUI Cookie 折りたたみ表示（2026-12-24）
+
+- 対象: Linux/NixOS x86_64、native C17、合成 Firefox fixture / PTY。
+- `seshui` の Cookies 結果を Cookie ごとに1行の折りたたみ表示に変更。既定は
+  `{ "name": ..., "domain": ..., "path": ... }` の要約のみとし、`j` / `k`（矢印）で選択 Cookie を移動、
+  `l` / `Right` / `Enter` で選択中の Cookie の `{ ... }` 内容だけを展開／折りたたみする。
+  展開中に別 Cookie へ移動すると折りたたみ、`v` の reveal / redact 後も折りたたみ状態に戻す。
+- 実装: `src/tui.c` に structured result の選択・展開状態を追加、`src/tui_render.c` に
+  Cookie 結果専用の行生成・計測・描画を追加。JSON の既存 result envelope と redaction / color /
+  horizontal scroll / resize clamp / help を維持。
+- 回帰: `tests/test_tui_render.c`（折りたたみ・展開・選択・色・横スクロール・エスケープ）、
+  `tests/test_tui.cpp`（PTY で Cookies 折りたたみ、移動、展開、再折りたたみ、reveal/redact、既存 cookie 回帰）。
+- ローカル実測（Linux/NixOS x86_64）:
+  - Release CTest 33/33 PASS（78.51秒）、ASan/UBSan CTest 33/33 PASS（78.35秒）。
+  - `test_demo.py` 実 PTY/GIF 11 tests PASS。合成 TUI/CLI demo を `seshpeek 0.6.4` で再録画。
+  - 未検証範囲は既存の macOS native / 実 Chrome / Keychain / 実 KWallet / Windows / 実認証と同じ。
+- 固定 pair と CI / publish / asset 検証結果は Release 0.6.4 節へ追記する。

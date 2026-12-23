@@ -286,6 +286,21 @@ struct TuiFixture {
         throw Failure(__FILE__, __LINE__, "Expected synthetic value was absent after scrolling");
     }
 
+    void expand_cookie(Terminal& terminal, const std::string& name,
+                       const std::string& heading = "Result [VALUES VISIBLE]") {
+        for (int i = 0; i < 256; ++i) {
+            std::string current = terminal.ready(heading);
+            if (current.find("> { \"name\": \"" + name + "\"") != std::string::npos) {
+                terminal.send("l");
+                terminal.ready(heading);
+                return;
+            }
+            terminal.send("j");
+            terminal.ready(heading);
+        }
+        throw Failure(__FILE__, __LINE__, "Cookie entry was not selectable: " + name);
+    }
+
     void tabs(Terminal& terminal) {
         terminal.ready("Tabs:");
         terminal.expect(
@@ -525,6 +540,8 @@ TEST(tui, session_cookies_explicit_reveal_and_scope_reset) {
         f.assert_hidden(*t);
         t->send("v");
         t->ready("Result [VALUES VISIBLE]");
+        if (key == "c")
+            f.expand_cookie(*t, "sessionid");
         f.scroll_to(*t, "TEST-SESSION-ONLY");
         CHECK_NOT_CONTAINS(t->raw, "TEST-OTHER-SITE");
         t->send("v");
@@ -603,6 +620,7 @@ TEST(tui, selected_known_context_is_forwarded_without_context_option) {
     CHECK_NOT_CONTAINS(t->raw, "TEST-OTHER-CONTAINER");
     t->send("v");
     t->ready("Result [VALUES VISIBLE]");
+    f.expand_cookie(*t, "sid");
     f.scroll_to(*t, "TEST-OTHER-CONTAINER", kSecrets);
     t->send("q");
     t->finish(0);
@@ -632,6 +650,7 @@ TEST(tui, explicit_url_target_does_not_bind_stale_real_tab) {
     f.assert_hidden(*t);
     t->send("v");
     t->ready("Result [VALUES VISIBLE]");
+    f.expand_cookie(*t, "sessionid");
     f.scroll_to(*t, "TEST-SESSION-ONLY");
     t->send("q");
     t->finish(0);
@@ -830,6 +849,8 @@ TEST(tui, chrome_discovery_url_metadata_fifo_and_explicit_url) {
         f.assert_hidden(*t);
         t->send("v");
         t->ready("Result [VALUES VISIBLE]");
+        if (key == "c")
+            f.expand_cookie(*t, "sessionid");
         f.scroll_to(*t, "TEST-SESSION-ONLY");
         t->send("e");
         f.actions(*t);
@@ -950,6 +971,8 @@ TEST(tui, action_menu_preserves_second_tab_scope_and_clears_values) {
         f.assert_hidden(*t);
         t->send("v");
         t->ready("Result [VALUES VISIBLE]");
+        if (field == "\"cookies\"")
+            f.expand_cookie(*t, "sid");
         f.scroll_to(*t, "TEST-OTHER-SITE", forbidden);
     }
     f.back_to_tabs(*t);
@@ -1101,6 +1124,125 @@ TEST(tui, redact_option_locks_value_reveal) {
     t->finish(0);
 }
 
+TEST(tui, cookie_results_collapse_and_expand_selected_entry) {
+    TuiFixture f;
+    auto t = f.start();
+    f.tabs(*t);
+    t->send("c");
+    t->ready("Result [REDACTED]");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"auth_token\", \"domain\": \"example.test\", "
+                      "\"path\": \"[redacted]\" }") != std::string::npos &&
+               s.find("{ \"name\": \"sessionid\"") != std::string::npos &&
+               s.find("{ \"name\": \"csrftoken\"") != std::string::npos &&
+               s.find("{ \"name\": \"theme\"") != std::string::npos &&
+               s.find("\"secure\"") == std::string::npos &&
+               s.find("\"value\"") == std::string::npos &&
+               s.find("\"cookies\": [") != std::string::npos;
+    }, "all cookies collapsed by default");
+    f.assert_hidden(*t);
+    t->send("j");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"sessionid\"") != std::string::npos &&
+               s.find("\"value\"") == std::string::npos &&
+               s.find("  { \"name\": \"auth_token\"") != std::string::npos;
+    }, "selected cookie moves without expanding");
+    t->send("l");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"sessionid\"") != std::string::npos &&
+               s.find("\"value\": \"[redacted]\"") != std::string::npos &&
+               s.find("\"http_only\": true") != std::string::npos &&
+               s.find("\"name\": \"theme\"") != std::string::npos &&
+               s.find("  { \"name\": \"auth_token\"") != std::string::npos;
+    }, "selected cookie expands its object contents");
+    t->expect([](const std::string& s) {
+        return s.find("Cookie expanded (redacted)") != std::string::npos;
+    }, "expanded cookie status");
+    t->send("j");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"csrftoken\"") != std::string::npos &&
+               s.find("\"value\"") == std::string::npos &&
+               s.find("Cookie folded.") != std::string::npos;
+    }, "moving while expanded folds the cookie");
+    t->send("k");
+    t->ready("Result [REDACTED]");
+    t->send("l");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"sessionid\"") != std::string::npos &&
+               s.find("\"value\": \"[redacted]\"") != std::string::npos;
+    }, "expanded cookie can be reopened after moving");
+    t->send("j");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"csrftoken\"") != std::string::npos &&
+               s.find("\"value\"") == std::string::npos;
+    }, "move again for fold regression");
+    t->send("k");
+    t->ready("Result [REDACTED]");
+    t->send("l");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"sessionid\"") != std::string::npos &&
+               s.find("\"value\": \"[redacted]\"") != std::string::npos;
+    }, "reopen sessionid for fold regression");
+    t->send("l");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"sessionid\"") != std::string::npos &&
+               s.find("\"value\"") == std::string::npos &&
+               s.find("Cookie folded.") != std::string::npos;
+    }, "second select folds the cookie");
+    f.assert_hidden(*t);
+    t->send("l");
+    t->ready("Result [REDACTED]");
+    t->send("j");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"csrftoken\"") != std::string::npos &&
+               s.find("sessionid") != std::string::npos &&
+               s.find("\"value\"") == std::string::npos;
+    }, "moving selection folds the previously expanded cookie");
+    t->send("\r");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"csrftoken\"") != std::string::npos &&
+               s.find("\"value\": \"[redacted]\"") != std::string::npos &&
+               s.find("\"name\": \"sessionid\"") != std::string::npos;
+    }, "Enter expands the selected cookie");
+    t->send("v");
+    t->ready("Result [VALUES VISIBLE]");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"auth_token\"") != std::string::npos &&
+               s.find("\"value\"") == std::string::npos &&
+               s.find("TEST-AUTH-ONLY") == std::string::npos;
+    }, "reveal resets to collapsed entries");
+    t->expect([](const std::string& s) {
+        return s.find("VALUES VISIBLE. v redacts again; h discards this result.") !=
+               std::string::npos;
+    }, "reveal status after cookie reset");
+    t->send("l");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"auth_token\"") != std::string::npos &&
+               s.find("\"value\": \"TEST-AUTH-ONLY\"") != std::string::npos &&
+               s.find("TEST-SESSION-ONLY") == std::string::npos &&
+               s.find("TEST-CSRF-ONLY") == std::string::npos &&
+               s.find("Cookie expanded (values visible)") != std::string::npos;
+    }, "revealed expanded cookie shows only selected value");
+    t->send("j");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"sessionid\"") != std::string::npos &&
+               s.find("\"value\"") == std::string::npos &&
+               s.find("Cookie folded.") != std::string::npos &&
+               s.find("TEST-AUTH-ONLY") == std::string::npos;
+    }, "moving after reveal folds the cookie");
+    t->send("l");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"sessionid\"") != std::string::npos &&
+               s.find("\"value\": \"TEST-SESSION-ONLY\"") != std::string::npos &&
+               s.find("TEST-AUTH-ONLY") == std::string::npos;
+    }, "revealed sessionid can be expanded");
+    t->send("h");
+    f.actions(*t);
+    f.assert_hidden(*t);
+    t->send("q");
+    t->finish(0);
+}
+
 TEST(tui, long_cookie_value_horizontal_scroll_and_reset) {
     TuiFixture f;
     std::string beginning = "LONG-SYNTHETIC-START-";
@@ -1121,6 +1263,7 @@ TEST(tui, long_cookie_value_horizontal_scroll_and_reset) {
     CHECK_NOT_CONTAINS(t->raw, tail);
     t->send("v");
     t->ready("Result [VALUES VISIBLE]");
+    f.expand_cookie(*t, "sessionid");
     f.scroll_to(*t, beginning);
     CHECK_NOT_CONTAINS(t->screen(), tail);
     for (int i = 0; i < 12; ++i) {
@@ -1185,6 +1328,7 @@ TEST(tui, semantic_color_palette_step_progress_and_never) {
     CHECK_EQ(help.code, 0);
     CHECK_CONTAINS(help.out, "Step indicator and semantic colors");
     CHECK_CONTAINS(help.out, "NO_COLOR");
+    CHECK_CONTAINS(help.out, "Cookie results start collapsed");
 
     auto plain = f.start({"--color", "never"});
     f.tabs(*plain);

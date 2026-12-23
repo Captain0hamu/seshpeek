@@ -27,6 +27,9 @@
 ![Real seshui interaction with synthetic data only](assets/demo/tui.gif)
 
 Values are hidden by default in the TUI. Press `?` for controls.
+Cookie results start collapsed per cookie; `l` / `Right` / `Enter` expands or folds only the
+selected cookie's `{ ... }` contents, and `j` / `k` moves between cookies (moving away folds the
+open cookie).
 A step indicator (Browser → Profile → Tabs → Item → Result) and a semantic color palette
 (ref / title / URL / value / warning) keep the screen readable; the selected row is highlighted.
 `--color never`, `NO_COLOR`, and `TERM=dumb` are respected.
