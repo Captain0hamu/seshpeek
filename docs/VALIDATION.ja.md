@@ -5,7 +5,7 @@
 実サイト手動確認の節に限り、ユーザーの明示許可を得て既存 Firefox profile を読み取った。
 実 Cookie/profile、account identity、応答 HTML は repo・検証ログへ保存していない。
 
-現行状態の目安（2026-12-24）: 公開 release は `v0.6.3`（main `c704590` / verification `7473b0a`、latest）。
+現行状態の目安（2026-12-24）: 公開 release は `v0.6.4`（main `53797ec` / verification `7473b0a`、latest）。
 `v0.6.4` は `seshui` の Cookie 結果折りたたみ表示（Cookie ごとの要約、選択 Cookie のみ展開）を含む。
 公開文書の index は [README.ja.md](README.ja.md)。以下の各節は実施時点の記録としてそのまま保持する。
 
@@ -1911,4 +1911,35 @@ Firefox copy の bytes は native source metadata に別途記録する。
   - Release CTest 33/33 PASS（78.51秒）、ASan/UBSan CTest 33/33 PASS（78.35秒）。
   - `test_demo.py` 実 PTY/GIF 11 tests PASS。合成 TUI/CLI demo を `seshpeek 0.6.4` で再録画。
   - 未検証範囲は既存の macOS native / 実 Chrome / Keychain / 実 KWallet / Windows / 実認証と同じ。
-- 固定 pair と CI / publish / asset 検証結果は Release 0.6.4 節へ追記する。
+- 固定 pair と CI / publish / asset 検証結果は次節へ追記する。
+
+## Release 0.6.4（TUI Cookie 折りたたみ、2026-12-24）
+
+- 固定 pair: main `53797ec63ba3f27ef9ad85cb882131c3d9af1e82`、verification
+  `7473b0ad65a6c8361963fd35083b76af05a262e4`。annotated tag `v0.6.4` を push。
+- 変更: `seshui` の Cookies 結果を Cookie ごとの折りたたみ表示にし、`l` / `Right` / `Enter` で
+  選択中 Cookie の `{ ... }` 内容だけを展開／折りたたみ。`j` / `k` で選択移動、展開中の移動で折りたたみ。
+  redaction / reveal、semantic color、horizontal scroll、resize clamp、help を維持。
+  `help tui`、README、`assets/demo` の TUI/CLI 録画と metadata を 0.6.4 で更新。
+- ローカル実測（Linux/NixOS x86_64）:
+  - Release CTest 33/33 PASS（78.51秒）、ASan/UBSan CTest 33/33 PASS（78.35秒）。
+  - `test_demo.py` 実 PTY/GIF 11 tests PASS。合成 TUI/CLI demo を `seshpeek 0.6.4` で再録画。
+- CI: main `53797ec` の push run `51400700588` は identity / native / portable /
+  darwin arm64・x86_64 / portability 6 構成の全 verification jobs success（run attempt 5）。
+  初回〜途中の attempt は hosted `macos-15` arm64 runner の容量不足で、step 未実行のまま約15分 queued →
+  GitHub 側にキャンセルされた。GitHub annotation は
+  `The job was not acquired by Runner of type hosted even after multiple attempts` /
+  `Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.`。
+  arm64 が runner を取得できた attempt では他 job とも success。
+- tag `v0.6.4` の workflow_dispatch `51413988737`（`publish=true` / `latest=true`）は verify 全 job と
+  `publish / publish` が success（run attempt 3。初回・2回目も同じ macOS arm64 queue でキャンセル）。
+- 公開: GitHub Release `v0.6.4`（10 assets、draft=false、prerelease=false、latest）。
+  公開 asset を `gh release download` し、`SHA256SUMS` 9 entries 全件 OK、`PROVENANCE.txt` の source/verification SHA
+  一致、公開 binary `--version` が `seshpeek 0.6.4`、`help tui` に Cookie 折りたたみ案内を確認。
+  source archive に `src/tui_render.c` / `tests/test_tui.cpp` / `tests/test_tui_render.c` /
+  `tests/test_ux.cpp` と `release.json` 0.6.4 を確認。
+  `install.sh --artifact-dir` で `/tmp/opencode/release064-install` へ install し、
+  `seshpeek` / `bsess` / `seshui` の `--version` が `seshpeek 0.6.4` を返すことを確認。
+- 未検証範囲は 0.6.2 / 0.6.3 と同じ: macOS native build / 実 macOS Chrome v10 / Keychain、
+  実 KWallet5/6 daemon 経路、Windows/DPAPI、実資格情報による認証成立。macOS の CI は
+  synthetic offline tests のみで、実 Chrome / Keychain の native 検証ではない。
