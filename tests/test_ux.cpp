@@ -841,18 +841,18 @@ TEST(ux, cache_requires_complete_ordered_entries_and_exact_types) {
     for (const char* field : {"version", "created", "profile", "context", "entries"})
         mutations.push_back({std::string("missing ") + field,
                              [field](json_t* value) { json_object_del(value, field); }});
-    std::vector<std::pair<const char*, json_t*>> replacements = {
-        {"version", json_string("1")}, {"created", json_false()},
-        {"profile", json_null()}, {"context", json_integer(0)},
-        {"entries", json_object()}};
+    std::vector<std::pair<const char*, Json>> replacements;
+    replacements.emplace_back("version", Json(json_string("1")));
+    replacements.emplace_back("created", Json(json_false()));
+    replacements.emplace_back("profile", Json(json_null()));
+    replacements.emplace_back("context", Json(json_integer(0)));
+    replacements.emplace_back("entries", Json(json_object()));
     for (const auto& [field, replacement] : replacements)
         mutations.push_back(
             {std::string("type/scope ") + field,
              [field, replacement](json_t* value) {
-                 json_object_set_new(value, field, json_deep_copy(replacement));
+                 json_object_set_new(value, field, json_deep_copy(replacement.get()));
              }});
-    for (const auto& [field, replacement] : replacements)
-        json_decref(replacement);
     for (const char* field : {"ref", "id", "context", "generation"}) {
         mutations.push_back({std::string("entry ") + field,
                              [field](json_t* value) {
