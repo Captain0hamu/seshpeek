@@ -132,7 +132,7 @@ static bool bytes_text(mcp_bytes *b, const char *text) { return bytes_append(b, 
 static void bytes_clear(mcp_bytes *b)
 {
     if (b->data)
-        OPENSSL_cleanse(b->data, b->cap);
+        OPENSSL_cleanse(b->data, b->size);
     free(b->data);
     *b = (mcp_bytes){0};
 }
@@ -543,13 +543,13 @@ static bool validate_arguments(const char *tool, json_t *arguments, mcp_tool_arg
 /* Building child arguments and running the self-exec CLI */
 
 typedef struct {
-    const char *items[2 * MCP_MAX_ARGUMENTS + 4];
+    const char *items[2 * MCP_MAX_ARGUMENTS + 8];
     size_t count, bytes;
 } mcp_argv;
 
 static bool argv_add(mcp_argv *argv, const char *value)
 {
-    if (argv->count + 2 >= sizeof argv->items / sizeof argv->items[0])
+    if (argv->count + 2 > sizeof argv->items / sizeof argv->items[0])
         return false;
     size_t length = strlen(value);
     if (length > MCP_MAX_ARGUMENT_BYTES || argv->bytes + length > MCP_MAX_ARGUMENTS_BYTES)
