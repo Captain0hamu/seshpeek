@@ -49,8 +49,6 @@ typedef struct {
 static volatile sig_atomic_t terminal_signal, terminal_resize;
 static volatile sig_atomic_t signal_writer = -1;
 
-static void draw(tui_state *state);
-
 static void terminal_handler(int number)
 {
     int saved = errno;
@@ -250,9 +248,8 @@ static void copy_cookie_curl(tui_state *state)
         wipe_secret_text(reason);
         return;
     }
-    /* Redraw before emitting OSC 52 so the normal frame remains intact and the
-     * status line annotates the completed copy on the next frame. */
-    draw(state);
+    /* Emit the clipboard sequence between normal frames; the main loop then
+     * redraws once with the completed-copy status. */
     bs_tui_render_clipboard(stdout, sequence, length);
     OPENSSL_cleanse(sequence, length);
     free(sequence);
