@@ -49,6 +49,8 @@ typedef struct {
 static volatile sig_atomic_t terminal_signal, terminal_resize;
 static volatile sig_atomic_t signal_writer = -1;
 
+static void draw(tui_state *state);
+
 static void terminal_handler(int number)
 {
     int saved = errno;
@@ -165,16 +167,19 @@ static void set_cookie_status(tui_state *state, bool expanded)
 {
     if (state->options.redact)
         set_status(state, expanded
-                              ? "Cookie expanded (locked by --redact). l/Enter folds; j/k selects."
-                              : "Cookie folded. j/k selects; l/Enter expands.");
+                              ? "Cookie expanded (locked by --redact). l/Enter folds; j/k selects; y "
+                                "copies curl."
+                              : "Cookie folded. j/k selects; l/Enter expands; y copies curl.");
     else if (state->view.redacted)
         set_status(state,
-                   expanded ? "Cookie expanded (redacted). l/Enter folds; v reveals values."
-                            : "Cookie folded. j/k selects; l/Enter expands; v reveals values.");
+                   expanded ? "Cookie expanded (redacted). l/Enter folds; v reveals; y copies curl."
+                            : "Cookie folded. j/k selects; l/Enter expands; v reveals; y copies curl.");
     else
         set_status(state,
-                   expanded ? "Cookie expanded (values visible). l/Enter folds; v redacts."
-                            : "Cookie folded. j/k selects; l/Enter expands; v redacts.");
+                   expanded ? "Cookie expanded (values visible). l/Enter folds; v redacts; y copies "
+                              "curl."
+                            : "Cookie folded. j/k selects; l/Enter expands; v redacts; y copies "
+                              "curl.");
 }
 
 static void focus_result_cookie(tui_state *state, bool expanded)
@@ -208,6 +213,58 @@ static void clear_typed_url(tui_state *state)
     wipe_free(&state->typed_url);
     state->options.url = state->initial_url;
     OPENSSL_cleanse(state->url_input, sizeof state->url_input);
+}
+
+static void wipe_secret_text(char *text)
+{
+    if (text) {
+        size_t length = strlen(text);
+        OPENSSL_cleanse(text, length);
+        free(text);
+    }
+}
+
+/* Explicit key action: the only path that hands a selected cookie to the
+ * terminal clipboard. Redaction stays untouched; OSC 52 payload is base64. */
+static void copy_cookie_curl(tui_state *state)
+{
+    if (state->view.screen != BS_TUI_RESULT) {
+        set_warn_status(state, "Curl copy is available only on a cookie result.");
+        return;
+    }
+    char *reason = NULL;
+    char *curl = bs_tui_cookie_curl(state->result_data, state->view.result_selected, &reason);
+    size_t length = 0;
+    char *sequence = curl ? bs_tui_osc52(curl, strlen(curl), &length) : NULL;
+    if (!sequence) {
+        bool clipboard_limit = curl != NULL;
+        if (clipboard_limit)
+            set_error_status(state, "Curl command is too large for the clipboard; no clipboard "
+                                    "data written.");
+        else
+            set_warn_status(state, reason && *reason
+                                      ? reason
+                                      : "Cannot copy this cookie as a curl command. Clipboard "
+                                        "unchanged.");
+        wipe_secret_text(curl);
+        wipe_secret_text(reason);
+        return;
+    }
+    /* Redraw before emitting OSC 52 so the normal frame remains intact and the
+     * status line annotates the completed copy on the next frame. */
+    draw(state);
+    bs_tui_render_clipboard(stdout, sequence, length);
+    OPENSSL_cleanse(sequence, length);
+    free(sequence);
+    wipe_secret_text(curl);
+    wipe_secret_text(reason);
+    if (!state->view.redacted && !state->options.redact)
+        set_warn_status(state,
+                        "Copied curl for the selected cookie to the terminal clipboard (OSC 52; "
+                        "VALUES VISIBLE; support varies).");
+    else
+        set_status(state, "Copied redacted curl for the selected cookie to the terminal clipboard "
+                          "(OSC 52; [redacted] kept; support varies).");
 }
 
 static void url_menu(tui_state *state)
@@ -816,6 +873,10 @@ static void key(tui_state *state, unsigned char value)
         }
         clear_result(state);
         (void)begin_job(state, previous, redacted);
+        return;
+    } else if (value == 'y') {
+        copy_cookie_curl(state);
+        return;
     } else if (value == 12)
         state->dirty = true;
     state->dirty = true;

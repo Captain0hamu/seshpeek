@@ -25,6 +25,18 @@ static void bounded(const char *s, unsigned columns, unsigned rows, bool color)
     mbstate_t state = {0};
     while (*s) {
         if (*s == '\033') {
+            if (s[1] == ']' && !strncmp(s, "\033]52;c;", 7)) {
+                /* OSC 52 clipboard: comma-free base64 until BEL, then frame state. */
+                const char *payload = s + 7;
+                const char *end = strchr(payload, '\a');
+                assert(end && end > payload);
+                for (const char *p = payload; p < end; ++p)
+                    assert((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') ||
+                           (*p >= '0' && *p <= '9') || *p == '+' || *p == '/' || *p == '=');
+                assert(!strncmp(end + 1, "\033[?25l\033[?7l", 13));
+                s = end + 1 + 13;
+                continue;
+            }
             assert(s[1] == '[');
             s += 2;
             const char *arguments = s;
@@ -161,11 +173,19 @@ static void palette(void)
     {
         char *help_plain = strip_sgr(colored);
         assert(strstr(help_plain, "s session | c cookies | v values (result only)"));
+        assert(strstr(help_plain, "y copy curl"));
+        assert(strstr(help_plain, "[redacted] stays [redacted]"));
         assert(strstr(help_plain, "Colors: ref magenta"));
         free(help_plain);
     }
     bounded(colored, 80, 24, true);
     free(colored);
+    view.help_scroll = 6;
+    colored = render(&view);
+    assert(strstr(colored, "\033[0;1;38;5;221my copy curl"));
+    bounded(colored, 80, 24, true);
+    free(colored);
+    view.help_scroll = 0;
     view.help = false;
     view.help_scroll = 0;
 
@@ -429,6 +449,165 @@ static void cookie_results(void)
     json_decref(data);
 }
 
+static void decode_base64(const char *input, size_t length, char *output)
+{
+    static const char alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t used = 0;
+    for (size_t i = 0; i + 3 < length; i += 4) {
+        unsigned value = 0;
+        for (size_t j = 0; j < 4; ++j) {
+            char c = input[i + j];
+            const char *found = c == '=' ? NULL : strchr(alphabet, c);
+            if (c != '=')
+                assert(found);
+            value = (value << 6) | (found ? (unsigned)(found - alphabet) : 0);
+        }
+        output[used++] = (char)((value >> 16) & 0xff);
+        if (input[i + 2] != '=')
+            output[used++] = (char)((value >> 8) & 0xff);
+        if (input[i + 3] != '=')
+            output[used++] = (char)(value & 0xff);
+    }
+    output[used] = '\0';
+}
+
+static void clipboard_actions(void)
+{
+    json_error_t error;
+    json_t *data = json_loads(
+        "{\"url\":\"https://example.test/app\",\"schema_version\":1,"
+        "\"cookies\":["
+        "{\"name\":\"sessionid\",\"value\":\"TEST-SESSION-ONLY\",\"domain\":\"example.test\","
+        "\"path\":\"/\",\"secure\":true},"
+        "{\"name\":\"quote'name\",\"value\":\"it's a value\",\"domain\":\"example.test\","
+        "\"path\":\"/\",\"secure\":false}"
+        "]}",
+        0, &error);
+    assert(data);
+    char *failure = NULL;
+    char *curl = bs_tui_cookie_curl(data, 0, &failure);
+    assert(curl && !failure);
+    assert(!strcmp(curl, "curl -b 'sessionid=TEST-SESSION-ONLY' "
+                         "'https://example.test/app'\n"));
+    size_t sequence_length = 0;
+    char *sequence = bs_tui_osc52(curl, strlen(curl), &sequence_length);
+    assert(sequence && sequence_length > 8);
+    assert(strncmp(sequence, "\033]52;c;", 7) == 0);
+    assert(sequence[sequence_length - 1] == '\a');
+    assert(sequence_length == strlen(sequence));
+    char *decoded = malloc(sequence_length);
+    assert(decoded);
+    decode_base64(sequence + 7, sequence_length - 8, decoded);
+    assert(!strcmp(decoded, curl));
+    free(decoded);
+    for (const char *p = sequence; *p; ++p)
+        assert(*p == '\033' || *p == '\a' || (*p >= 0x20 && *p < 0x7f));
+    {
+        char *output = NULL;
+        size_t size = 0;
+        FILE *stream = open_memstream(&output, &size);
+        assert(stream);
+        bs_tui_render_clipboard(stream, sequence, sequence_length);
+        assert(fclose(stream) == 0);
+        assert(size == sequence_length + strlen("\033[?25l\033[?7l"));
+        assert(memcmp(output, sequence, sequence_length) == 0);
+        assert(!strcmp(output + sequence_length, "\033[?25l\033[?7l"));
+        free(output);
+    }
+    free(sequence);
+    free(curl);
+
+    failure = NULL;
+    curl = bs_tui_cookie_curl(data, 1, &failure);
+    assert(curl && !failure);
+    assert(!strcmp(curl, "curl -b 'quote'\\''name=it'\\''s a value' "
+                         "'https://example.test/app'\n"));
+    free(curl);
+    failure = NULL;
+
+    /* Terminal controls in metadata never reach the clipboard unescaped. */
+    json_t *unsafe = json_loads(
+        "{\"url\":\"https://example.test/app\",\"cookies\":["
+        "{\"name\":\"sessionid\",\"value\":\"TEST\\u001b]52;c;INJECT\\u0007\"}]}",
+        0, &error);
+    assert(unsafe);
+    curl = bs_tui_cookie_curl(unsafe, 0, &failure);
+    assert(curl && !failure);
+    sequence = bs_tui_osc52(curl, strlen(curl), &sequence_length);
+    assert(sequence);
+    for (const char *p = sequence; *p; ++p)
+        assert(*p == '\033' || *p == '\a' || (*p >= 0x20 && *p < 0x7f));
+    free(sequence);
+    free(curl);
+    failure = NULL;
+    json_decref(unsafe);
+
+    curl = bs_tui_cookie_curl(data, 2, &failure);
+    assert(curl == NULL && failure && *failure);
+    free(failure);
+    failure = NULL;
+    json_t *empty = json_loads("{\"url\":\"https://example.test/\",\"cookies\":[]}", 0, &error);
+    assert(empty);
+    assert(bs_tui_cookie_curl(empty, 0, &failure) == NULL && failure && *failure);
+    free(failure);
+    failure = NULL;
+    json_decref(empty);
+    json_t *no_cookies = json_loads("{\"url\":\"https://example.test/\",\"sessions\":[]}", 0,
+                                    &error);
+    assert(no_cookies);
+    assert(bs_tui_cookie_curl(no_cookies, 0, &failure) == NULL && failure && *failure);
+    free(failure);
+    failure = NULL;
+    json_decref(no_cookies);
+    json_t *no_url = json_loads("{\"cookies\":[{\"name\":\"sessionid\",\"value\":\"x\"}]}", 0,
+                                &error);
+    assert(no_url);
+    assert(bs_tui_cookie_curl(no_url, 0, &failure) == NULL && failure && *failure);
+    free(failure);
+    failure = NULL;
+    json_decref(no_url);
+    json_t *bad_record = json_loads(
+        "{\"url\":\"https://example.test/\",\"cookies\":["
+        "{\"name\":\"sessionid\",\"value\":\"line\\nvalue\"}]}",
+        0, &error);
+    assert(bad_record);
+    assert(bs_tui_cookie_curl(bad_record, 0, &failure) == NULL && failure && *failure);
+    free(failure);
+    failure = NULL;
+    json_decref(bad_record);
+
+    sequence = bs_tui_osc52("", 0, &sequence_length);
+    assert(sequence && !strcmp(sequence, "\033]52;c;\a") && sequence_length == 8);
+    free(sequence);
+    char *empty_sequence = bs_tui_osc52(NULL, 0, &sequence_length);
+    assert(empty_sequence && !strcmp(empty_sequence, "\033]52;c;\a"));
+    free(empty_sequence);
+
+    /* Redacted results keep the marker in the copied command; no synthetic secret. */
+    json_t *redacted = json_loads(
+        "{\"url\":\"https://example.test/app\",\"cookies\":["
+        "{\"name\":\"sessionid\",\"value\":\"[redacted]\"}]}",
+        0, &error);
+    assert(redacted);
+    curl = bs_tui_cookie_curl(redacted, 0, &failure);
+    assert(curl && !failure);
+    assert(strstr(curl, "sessionid=[redacted]"));
+    free(curl);
+    json_decref(redacted);
+
+    bs_tui_view view = {.screen = BS_TUI_RESULT,
+                        .columns = 80,
+                        .lines = 24,
+                        .redacted = true,
+                        .result_data = data};
+    char *plain = render(&view);
+    assert(strstr(plain, "[/] horizontal | 0 reset | b browser | e items | u URL | v values | y curl"));
+    bounded(plain, 80, 24, false);
+    free(plain);
+    json_decref(data);
+}
+
 static void url_input(void)
 {
     bs_tui_view view = {.screen = BS_TUI_URL, .columns = 80, .lines = 24,
@@ -459,6 +638,7 @@ int main(void)
     menus();
     horizontal_results();
     cookie_results();
+    clipboard_actions();
     url_input();
     json_t *records = json_array();
     assert(records);

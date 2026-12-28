@@ -221,6 +221,47 @@ public:
     }
 };
 
+
+std::string base64_decode(const std::string& text) {
+    static const std::string alphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string out;
+    unsigned value = 0;
+    int bits = 0;
+    for (char c : text) {
+        if (c == '=') break;
+        auto position = alphabet.find(c);
+        if (position == std::string::npos)
+            throw Failure(__FILE__, __LINE__, "Invalid base64 in OSC 52 payload");
+        value = (value << 6) | static_cast<unsigned>(position);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<char>((value >> bits) & 0xff));
+        }
+    }
+    return out;
+}
+
+std::vector<std::string> osc52_payloads(const std::string& raw) {
+    std::vector<std::string> decoded;
+    const std::string prefix("\x1b]52;c;");
+    size_t start = 0;
+    while ((start = raw.find(prefix, start)) != std::string::npos) {
+        start += prefix.size();
+        size_t end = raw.find('\a', start);
+        if (end == std::string::npos)
+            throw Failure(__FILE__, __LINE__, "Unterminated OSC 52 sequence");
+        std::string payload = raw.substr(start, end - start);
+        if (payload.find('\x1b') != std::string::npos ||
+            payload.find('\x07') != std::string::npos)
+            throw Failure(__FILE__, __LINE__, "Terminal control inside OSC 52 data");
+        decoded.push_back(base64_decode(payload));
+        start = end + 1;
+    }
+    return decoded;
+}
+
 struct TuiFixture {
     TempDir temp{"seshpeek-tui-"};
     fs::path root = temp.path();
@@ -1243,6 +1284,159 @@ TEST(tui, cookie_results_collapse_and_expand_selected_entry) {
     t->finish(0);
 }
 
+TEST(tui, cookie_curl_copy_redaction_selection_and_terminal_restore) {
+    TuiFixture f;
+    auto t = f.start();
+    f.tabs(*t);
+    t->send("y");
+    t->ready("Curl copy is available only on a cookie result.");
+    CHECK(osc52_payloads(t->raw).empty());
+
+    t->send("c");
+    t->ready("Result [REDACTED]");
+    t->send("y");
+    t->ready("Copied redacted curl");
+    f.assert_hidden(*t);
+    t->raw.clear();
+    t->send("y");
+    t->ready("Copied redacted curl");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"auth_token\"") != std::string::npos &&
+               s.find("Copied redacted curl") != std::string::npos &&
+               s.find("Candidates only; extraction is not authentication.") != std::string::npos;
+    }, "redacted cookie result redrawn after clipboard copy");
+    auto redacted = osc52_payloads(t->raw);
+    CHECK_EQ(redacted.size(), static_cast<size_t>(1));
+    CHECK_CONTAINS(redacted[0], "curl -b 'auth_token=[redacted]'");
+    /* The CLI redacts the envelope URL under --redact; the direct cookie keeps
+     * only that marker, while the revealed command uses the scope URL. */
+    CHECK_CONTAINS(redacted[0], "'[redacted]'");
+    CHECK_NOT_CONTAINS(redacted[0], "TEST-QUERY");
+    for (const auto& secret : kSecrets) CHECK_NOT_CONTAINS(redacted[0], secret);
+    CHECK_NOT_CONTAINS(redacted[0], "TEST-QUERY");
+    f.assert_hidden(*t);
+
+    t->send("v");
+    t->ready("Result [VALUES VISIBLE]");
+    t->send("jj");
+    t->expect([](const std::string& s) {
+        return s.find("> { \"name\": \"csrftoken\"") != std::string::npos;
+    }, "known cookie selected before visible copy");
+    f.assert_hidden(*t);
+    t->send("y");
+    t->ready("Copied curl");
+    t->expect([](const std::string& s) {
+        return s.find("Copied curl") != std::string::npos &&
+               s.find("VALUES VISIBLE") != std::string::npos &&
+               s.find("> { \"name\": \"csrftoken\"") != std::string::npos &&
+               s.find("Candidates only; extraction is not authentication.") != std::string::npos;
+    }, "visible copy status and intact redraw");
+    auto visible = osc52_payloads(t->raw);
+    CHECK_EQ(visible.size(), static_cast<size_t>(1));
+    CHECK_EQ(visible[0], "curl -b 'csrftoken=TEST-CSRF-ONLY' "
+                         "'https://example.test/app/page?private=TEST-QUERY'\n");
+    CHECK_CONTAINS(visible[0], "TEST-CSRF-ONLY");
+    CHECK_NOT_CONTAINS(visible[0], "TEST-SESSION-ONLY");
+    CHECK_NOT_CONTAINS(visible[0], "TEST-AUTH-ONLY");
+    t->send("q");
+    t->finish(0);
+
+    auto locked = f.start({"--redact"});
+    f.tabs(*locked);
+    locked->send("c");
+    locked->ready("Result [REDACTED]");
+    locked->send("v");
+    locked->ready("Value reveal is disabled by --redact.");
+    CHECK_CONTAINS(locked->screen(), "Result [REDACTED]");
+    locked->send("y");
+    locked->ready("Copied redacted curl");
+    auto locked_copy = osc52_payloads(locked->raw);
+    CHECK_EQ(locked_copy.size(), static_cast<size_t>(1));
+    CHECK_CONTAINS(locked_copy[0], "auth_token=[redacted]");
+    for (const auto& secret : kSecrets) CHECK_NOT_CONTAINS(locked_copy[0], secret);
+    CHECK_NOT_CONTAINS(locked->raw, "TEST-AUTH-ONLY");
+    locked->send("q");
+    locked->finish(0);
+
+    auto session = f.start();
+    f.tabs(*session);
+    session->send("s");
+    session->ready("Result [REDACTED]");
+    session->send("v");
+    session->ready("Result [VALUES VISIBLE]");
+    session->send("y");
+    session->ready("Curl copy is available only on a cookie result.");
+    CHECK_CONTAINS(session->screen(), "Result [VALUES VISIBLE]");
+    CHECK(osc52_payloads(session->raw).empty());
+    session->send("q");
+    session->finish(0);
+
+    Sqlite db(f.profile / "cookies.sqlite");
+    db.exec_bind("UPDATE moz_cookies SET value=? WHERE name='sessionid'",
+                 {std::string("TEST-ESC\\x1b]52;c;INJECT\\x07")});
+    auto odd = f.start();
+    f.tabs(*odd);
+    odd->send("c");
+    odd->ready("Result [REDACTED]");
+    odd->raw.clear();
+    odd->send("v");
+    odd->ready("Result [VALUES VISIBLE]");
+    odd->send("j");
+    odd->ready("Result [VALUES VISIBLE]");
+    odd->raw.clear();
+    odd->send("y");
+    odd->ready("Copied curl");
+    auto odd_copy = osc52_payloads(odd->raw);
+    CHECK_EQ(odd_copy.size(), static_cast<size_t>(1));
+    CHECK_CONTAINS(odd_copy[0], "TEST-ESC");
+    CHECK_EQ(odd->raw.find("\x1b]52;c;INJECT\x07"), std::string::npos);
+    size_t first = odd->raw.find("\x1b]52;c;");
+    CHECK(std::string::npos != first);
+    CHECK(std::string::npos != odd->raw.find("\033[?25l\033[?7l", first));
+    odd->send("q");
+    odd->finish(0);
+
+    Env plain = f.env;
+    plain["NO_COLOR"] = "1";
+    auto mono = f.start({}, &plain);
+    f.tabs(*mono);
+    mono->send("c");
+    mono->ready("Result [REDACTED]");
+    CHECK(!std::regex_search(mono->raw, kSgr));
+    mono->send("y");
+    mono->ready("Copied redacted curl");
+    CHECK_EQ(osc52_payloads(mono->raw).size(), static_cast<size_t>(1));
+    CHECK(!std::regex_search(mono->raw, kSgr));
+    mono->send("q");
+    mono->finish(0);
+}
+
+TEST(tui, empty_cookie_result_does_not_emit_clipboard_payload) {
+    TuiFixture f;
+    Sqlite db(f.profile / "cookies.sqlite");
+    db.exec_bind("UPDATE moz_cookies SET host=? WHERE name='auth_token'", {"unrelated.test"});
+    for (const auto& row :
+         {std::pair<std::string, std::string>{"theme", "unrelated.test"},
+          {"sessionid", "unrelated.test"}, {"csrftoken", "unrelated.test"}})
+        db.exec_bind("UPDATE moz_cookies SET host=? WHERE name=?", {row.second, row.first});
+    for (const auto& origin : {std::string("^userContextId=2"), std::string("^userContextId=3")})
+        db.exec_bind("UPDATE moz_cookies SET originAttributes=? WHERE host='unrelated.test'",
+                     {origin});
+    auto t = f.start();
+    f.tabs(*t);
+    t->send("c");
+    t->ready("Result [REDACTED]");
+    t->expect([](const std::string& s) { return s.find("\"cookies\": []") != std::string::npos; },
+              "empty cookie array result");
+    t->send("y");
+    t->ready("No cookie records to copy.");
+    CHECK_CONTAINS(t->screen(), "Result [REDACTED]");
+    CHECK_CONTAINS(t->screen(), "\"cookies\": []");
+    CHECK(osc52_payloads(t->raw).empty());
+    t->send("q");
+    t->finish(0);
+}
+
 TEST(tui, long_cookie_value_horizontal_scroll_and_reset) {
     TuiFixture f;
     std::string beginning = "LONG-SYNTHETIC-START-";
@@ -1392,7 +1586,7 @@ TEST(tui, status_colors_help_scroll_resize_and_requested_tab) {
     }, "help at minimum size");
     narrow->send("\x1b[6~");
     narrow->expect([](const std::string& s) {
-        return s.find("Selected row is highlighted") != std::string::npos;
+        return s.find("y copy curl") != std::string::npos;
     }, "scrolled help at minimum size");
     narrow->send("\x1b[5~");
     narrow->expect([](const std::string& s) {

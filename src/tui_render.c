@@ -1,9 +1,14 @@
 #define _XOPEN_SOURCE 700
 #include "bsess_tui.h"
+#include <openssl/crypto.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+
+/* Clipboard text is payload-encoded and bounded like other captured output. */
+#define TUI_CLIPBOARD_TEXT_LIMIT (1024u * 1024u)
+#define TUI_CLIPBOARD_SEQUENCE_LIMIT (2u * 1024u * 1024u)
 
 /* Fixed storage and bounded field scans keep rendering independent of payload size. */
 typedef struct {
@@ -902,6 +907,177 @@ static void hint_line(FILE *out, unsigned row, unsigned columns, const char *s, 
     draw(out, row, &line);
 }
 
+static void shell_quote_text(FILE *stream, const char *s)
+{
+    fputc('\'', stream);
+    for (const char *p = s; *p; ++p) {
+        if (*p == '\'')
+            fputs("'\\''", stream);
+        else
+            fputc(*p, stream);
+    }
+    fputc('\'', stream);
+}
+
+/* Build the same `curl -b 'NAME=VALUE' 'URL'` command as bs_export_cookies()
+ * for curl, limited to the selected record and the scope URL. A redacted
+ * value (`[redacted]`) therefore appears verbatim in the copied command. */
+static char *cookie_curl_text(const json_t *cookie, const char *url, char **error)
+{
+    const char *name = json_string_value(json_object_get(cookie, "name"));
+    const char *value = json_string_value(json_object_get(cookie, "value"));
+    if (!name || !*name || !value) {
+        if (error)
+            *error = strdup("Cookie record is incomplete.");
+        return NULL;
+    }
+    for (const char *p = name; *p; ++p)
+        if (*p == '\n' || *p == '\r' || *p == '\t') {
+            if (error)
+                *error = strdup("Cookie contains control characters that cannot be exported.");
+            return NULL;
+        }
+    for (const char *p = value; *p; ++p)
+        if (*p == '\n' || *p == '\r' || *p == '\t') {
+            if (error)
+                *error = strdup("Cookie contains control characters that cannot be exported.");
+            return NULL;
+        }
+    size_t name_length = strlen(name), value_length = strlen(value), url_length = strlen(url);
+    /* Quoting can turn every quote into four bytes; bound before streaming. */
+    if (name_length > TUI_CLIPBOARD_TEXT_LIMIT / 2 ||
+        value_length > TUI_CLIPBOARD_TEXT_LIMIT / 2 ||
+        url_length > TUI_CLIPBOARD_TEXT_LIMIT / 2 ||
+        name_length + value_length + url_length + 32 > TUI_CLIPBOARD_TEXT_LIMIT) {
+        if (error)
+            *error = strdup("Curl command exceeds the clipboard limit.");
+        return NULL;
+    }
+    char *command = NULL;
+    size_t size = 0;
+    FILE *stream = open_memstream(&command, &size);
+    if (!stream) {
+        if (error)
+            *error = strdup("Cannot allocate curl copy buffer.");
+        return NULL;
+    }
+    fputs("curl -b '", stream);
+    for (const char *p = name; *p; ++p) {
+        if (*p == '\'')
+            fputs("'\\''", stream);
+        else
+            fputc(*p, stream);
+    }
+    fputc('=', stream);
+    for (const char *p = value; *p; ++p) {
+        if (*p == '\'')
+            fputs("'\\''", stream);
+        else
+            fputc(*p, stream);
+    }
+    fputs("' ", stream);
+    shell_quote_text(stream, url);
+    fputc('\n', stream);
+    int closed = fclose(stream);
+    if (closed || !command || size > TUI_CLIPBOARD_TEXT_LIMIT) {
+        if (command) {
+            OPENSSL_cleanse(command, size + 1);
+            free(command);
+        }
+        if (error)
+            *error = strdup(closed ? "Cannot allocate curl copy buffer."
+                                   : "Curl command exceeds the clipboard limit.");
+        return NULL;
+    }
+    return command;
+}
+
+/* Copy one cookie into the envelope expected for a single-record curl export.
+ * Nothing is inherited from other cookies or from unrelated metadata. */
+char *bs_tui_cookie_curl(const json_t *result, size_t index, char **error)
+{
+    if (error)
+        *error = NULL;
+    if (!result || !json_is_object((json_t *)result))
+        return NULL;
+    json_t *cookies = json_object_get(result, "cookies");
+    if (!json_is_array(cookies)) {
+        if (error)
+            *error = strdup("Curl copy is available only on a cookie result.");
+        return NULL;
+    }
+    if (!json_array_size(cookies)) {
+        if (error)
+            *error = strdup("No cookie records to copy.");
+        return NULL;
+    }
+    if (index >= json_array_size(cookies) || !json_is_object(json_array_get(cookies, index)) ||
+        json_object_size(json_array_get(cookies, index)) > 4096) {
+        if (error)
+            *error = strdup("No selected cookie record to copy.");
+        return NULL;
+    }
+    json_t *url = json_object_get(result, "url");
+    const char *url_text = json_is_string(url) ? json_string_value(url) : NULL;
+    if (!url_text || !*url_text || strlen(url_text) > TUI_CLIPBOARD_TEXT_LIMIT) {
+        if (error)
+            *error = strdup("Cookie result has no usable scope URL.");
+        return NULL;
+    }
+    char *command = cookie_curl_text(json_array_get(cookies, index), url_text, error);
+    if (!command && error && *error == NULL)
+        *error = strdup("Cannot build curl copy.");
+    return command;
+}
+
+char *bs_tui_osc52(const char *text, size_t length, size_t *output_length)
+{
+    static const char alphabet[] =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    if (!text)
+        length = 0;
+    if (length > TUI_CLIPBOARD_TEXT_LIMIT)
+        return NULL;
+    size_t encoded = ((length + 2) / 3) * 4;
+    size_t total = encoded + strlen("\033]52;c;") + 1;
+    if (total > TUI_CLIPBOARD_SEQUENCE_LIMIT)
+        return NULL;
+    char *sequence = malloc(total + 1);
+    if (!sequence)
+        return NULL;
+    memcpy(sequence, "\033]52;c;", 7);
+    char *out = sequence + 7;
+    for (size_t i = 0; i < length; i += 3) {
+        uint32_t value = (uint32_t)(unsigned char)text[i] << 16;
+        bool second = i + 1 < length;
+        bool third = i + 2 < length;
+        if (second)
+            value |= (uint32_t)(unsigned char)text[i + 1] << 8;
+        if (third)
+            value |= (uint32_t)(unsigned char)text[i + 2];
+        out[0] = alphabet[(value >> 18) & 0x3f];
+        out[1] = alphabet[(value >> 12) & 0x3f];
+        out[2] = second ? alphabet[(value >> 6) & 0x3f] : '=';
+        out[3] = third ? alphabet[value & 0x3f] : '=';
+        out += 4;
+    }
+    *out++ = '\a';
+    *out = '\0';
+    if (output_length)
+        *output_length = encoded + 8;
+    return sequence;
+}
+
+void bs_tui_render_clipboard(FILE *out, const char *sequence, size_t length)
+{
+    if (!out || !sequence)
+        return;
+    fwrite(sequence, 1, length, out);
+    /* The clipboard sequence sits between frames; restore visible-row state. */
+    fputs("\033[?25l\033[?7l", out);
+    fflush(out);
+}
+
 void bs_tui_render(FILE *out, const bs_tui_view *view)
 {
     if (!out || !view)
@@ -992,6 +1168,8 @@ void bs_tui_render(FILE *out, const bs_tui_view *view)
             "b browser (clear scope/values) | e extraction items",
             "r refresh | ? close help | q quit",
             "s session | c cookies | v values (result only)",
+            "y copy curl (selected cookie, OSC 52 clipboard; terminal support varies)",
+            "Clipboard keeps current redaction: [redacted] stays [redacted].",
             "Values are redacted until explicitly requested.",
             "Extraction is not server authentication; no HTTP sent.",
             "Colors: ref magenta | title white | URL green | value yellow | warning yellow",
@@ -1003,7 +1181,7 @@ void bs_tui_render(FILE *out, const bs_tui_view *view)
             unsigned line_index = (unsigned)(help_scroll + i);
             if (line_index >= 7) {
                 label(out, 7 + i, columns, help[line_index], view->color,
-                      line_index < 9 ? S_WARN : S_DIM);
+                      line_index < 11 ? S_WARN : S_DIM);
                 continue;
             }
             tui_line help_line = line_new(columns, view->color, false);
@@ -1146,7 +1324,7 @@ void bs_tui_render(FILE *out, const bs_tui_view *view)
     const char *footer = view->screen == BS_TUI_URL
                              ? "Backspace delete | Ctrl-U clear | 4096 bytes maximum"
                          : view->screen == BS_TUI_RESULT
-                             ? "[/] horizontal | 0 reset | b browser | e items | u URL | v values"
+                             ? "[/] horizontal | 0 reset | b browser | e items | u URL | v values | y curl"
                              : "u URL | b browser | e items | s session | c cookies | r refresh";
     hint_line(out, rows - 1, columns, footer, view->color);
     label(out, rows, columns, "Candidates only; extraction is not authentication.", view->color,
