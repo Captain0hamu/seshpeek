@@ -1,6 +1,6 @@
 # Darwin experimental adapter の境界
 
-2026-12-20 更新。これは native macOS build / runtime 成功の記録ではない。
+2026-12-28 更新。macOS arm64 実機での build・CTest・TUI・合成 Firefox offline 確認結果を反映。
 source 実装は Firefox offline と Chrome offline（profile discovery、Darwin v10 復号定数、
 read-only Keychain adapter）、および P1〜P3 / 1.0 の新規 offline module / command
 （storage / sessions / passwords / artifacts）を含む。managed live は引き続き `BS_UNSUPPORTED` で拒否する。
@@ -57,8 +57,15 @@ Linux の v11 鍵や弱い process adapter で代用しない。
   Mach-O 配布 / signing / notarization は未完了・未検証（実 Chrome / Keychain は
   owner @riozee の [issue #4](https://github.com/Captain0hamu/seshpeek/issues/4)）。
 
-## Local integration の観測範囲
+## Local integration と macOS 実機確認の観測範囲
 
 Linux host で native C17 build と既存回帰 suite の一部を実行した記録は [VALIDATION](VALIDATION.ja.md) に残す。
-この環境には macOS SDK / 実 Chrome / Keychain がないため、Darwin source の compile や API 適合、
-実 Chrome 互換性は未検証である。Linux 上の確認を macOS 対応完了・native build 成功とは扱わない。
+
+2026-12-28 に macOS 27.2.1 (`arm64`, Apple clang 21.0.0) 実機で以下を確認した（[issue #4](https://github.com/Captain0hamu/seshpeek/issues/4)）:
+
+- Native build（`-DBSESS_EXPERIMENTAL_DARWIN=ON -DBUILD_TESTING=ON`）および CTest `18/18 PASS`
+- `seshui --redact` TUI（Kitty / `xterm-kitty`）での遷移・操作・終了後端末復元 PASS
+- 隔離した合成 Firefox profile での `cookies` / `storage` PASS、`passwords`（NSS SDR）は Homebrew `nss` 等を `SESHPEEK_NSS_LIBRARY` で明示指定した場合に PASS
+- 隔離した Google Chrome `159.0.8154.113` 一時 `--user-data-dir` での確認: `doctor` PASS および `passwords` の read-only Keychain 取得（`chrome-secret-read`, `authorization_verified: true`）までは PASS したが、Chrome 159 が `v10` ではなく `v11` で保存していたため `cookies` / `passwords` 復号は FAIL（未対応）
+
+x86_64 macOS 実機確認・Chrome `v11` 復号・managed live・Mach-O 配布 / signing / notarization は引き続き未検証・未対応である。

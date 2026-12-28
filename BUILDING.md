@@ -84,8 +84,12 @@ cmake --install build --prefix "$HOME/.local"
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-`BSESS_EXPERIMENTAL_DARWIN=ON` は実験的な offline 経路です。Darwin の managed live は未対応で、
-実 Google Chrome / 実 Keychain の native 検証も未実施です。境界は [docs/DARWIN_EXPERIMENTAL.ja.md](docs/DARWIN_EXPERIMENTAL.ja.md)、
+`BSESS_EXPERIMENTAL_DARWIN=ON` は実験的な offline 経路です。Darwin の managed live は未対応です。
+Firefox `passwords`（NSS SDR）を使う場合、Homebrew の `nss` は keg-only のため
+`SESHPEEK_NSS_LIBRARY="$(brew --prefix nss)/lib/libnss3.dylib"` を指定してください
+（`Firefox.app` 同梱の `libnss3.dylib` を使う場合は `@rpath/libmozglue.dylib` 解決のため
+`DYLD_LIBRARY_PATH=/Applications/Firefox.app/Contents/MacOS` の併用が必要です）。
+境界は [docs/DARWIN_EXPERIMENTAL.ja.md](docs/DARWIN_EXPERIMENTAL.ja.md)、
 Chrome offline の方式は [docs/CHROME_OFFLINE.ja.md](docs/CHROME_OFFLINE.ja.md) を参照してください。
 上記 `cmake --install` の aliases / completions / data は macOS でも同じ規則で導入されます。
 
@@ -108,7 +112,7 @@ Nix package は CMake install rules を使い、installer の lifecycle / PATH b
 |---|---|
 | Linux x86_64 | Firefox offline / managed BiDi、Chrome managed CDP / 条件付き offline |
 | Linux aarch64 | native build・合成 tests、Firefox。実 Google Chrome は未検証 |
-| macOS arm64 / x86_64 | Firefox offline（native CI 通過済み）、Chrome offline（source 実装済み・native build / 実 Chrome / Keychain は未検証） |
+| macOS arm64 / x86_64 | arm64 実機（macOS 27.2.1）で native build・CTest 18/18・`seshui` TUI・合成 Firefox offline（`cookies` / `storage` / `SESHPEEK_NSS_LIBRARY` 指定の `passwords`）を確認済み。実 Chrome 159.0.8154.113 は read-only Keychain 取得まで確認済みだが `v11` 暗号のため `cookies` / `passwords` 復号は未対応・未達成（x86_64 は CI のみ） |
 | Windows | 未対応 |
 
 Chrome offline Cookie は鍵・暗号形式・OS key service に条件があります。
