@@ -5,8 +5,8 @@
 実サイト手動確認の節に限り、ユーザーの明示許可を得て既存 Firefox profile を読み取った。
 実 Cookie/profile、account identity、応答 HTML は repo・検証ログへ保存していない。
 
-現行状態の目安（2026-12-24）: 公開 release は `v0.6.4`（main `53797ec` / verification `7473b0a`、latest）。
-`v0.6.4` は `seshui` の Cookie 結果折りたたみ表示（Cookie ごとの要約、選択 Cookie のみ展開）を含む。
+現行状態の目安（2026-12-28）: 公開 release は `v0.6.4`（main `53797ec` / verification `7473b0a`、latest）。
+`v0.6.5` は macOS Firefox NSS 自動検出・`libmozglue` preload 修正と macOS 実機検証記録を含む予定。
 公開文書の index は [README.ja.md](README.ja.md)。以下の各節は実施時点の記録としてそのまま保持する。
 
 ## Release 0.6.2（TUI 配色・工程表示・C++17 tests、2026-12-21）
@@ -1943,3 +1943,22 @@ Firefox copy の bytes は native source metadata に別途記録する。
 - 未検証範囲は 0.6.2 / 0.6.3 と同じ: macOS native build / 実 macOS Chrome v10 / Keychain、
   実 KWallet5/6 daemon 経路、Windows/DPAPI、実資格情報による認証成立。macOS の CI は
   synthetic offline tests のみで、実 Chrome / Keychain の native 検証ではない。
+
+
+## PR #7 / #8 macOS 実機検証と NSS 自動検出修正（2026-12-28）
+
+- 対象: 外部 contributor `@riozee` の PR #7（docs）と PR #8（`src/passwords.c`）。Linux 側の確認はこの環境で実施し、macOS 実機確認は issue #4 / PR の報告を出典として分離する。
+- PR #7: macOS 27.2.1 (`arm64`) 実機で native build・CTest 18/18・`seshui` TUI・合成 Firefox offline（`cookies` / `storage` / `passwords` NSS SDR）を確認した報告と、隔離合成 Chrome 159.0.8154.113 の Keychain read-only 取得 PASS / `v11` 復号 FAIL を `BUILDING.md` / `docs/DARWIN_EXPERIMENTAL.ja.md` に記録。NSS の `SESHPEEK_NSS_LIBRARY` 補足は PR #8 の自動検出に合わせて更新。
+- PR #8: `src/passwords.c` で macOS の Homebrew `nss`（`/opt/homebrew/opt/nss` / `/usr/local/opt/nss` 等）と `/Applications/Firefox.app/Contents/MacOS/libnss3.dylib` を候補に追加。`Firefox.app` 同梱では同階層 `libmozglue.dylib` を `RTLD_GLOBAL` で先読み。PR 報告では環境変数なしの Homebrew `nss` 自動検出と、`SESHPEEK_NSS_LIBRARY=/Applications/Firefox.app/Contents/MacOS/libnss3.dylib`（`DYLD_LIBRARY_PATH` なし）の NSS SDR 復号 PASS を確認。
+- レビュー: 両 PR を確認・Approve。PR #7 の CI は全 11 必須 check PASS、PR #8 は GitHub hosted `macos-15` arm64 runner の容量待ちで初回キャンセル後に再実行し、attempt 3 で全 check PASS。PR #7 は merge commit `c37bd0f`、PR #8 は merge commit `14b04e3` で main にマージ。
+- 注: macOS 実機の実測値・Chrome v11 未対応は contributor 報告に基づく。実 Chrome 159 の `v11` 復号、macOS x86_64 実機、Chrome offline の実用化は未完了（issue #4 継続）。
+
+## Release 0.6.5 prep（macOS NSS 自動検出修正、2026-12-28）
+
+- 対象: main `14b04e3` ベースの release 差分、verification `7473b0ad65a6c8361963fd35083b76af05a262e4`。
+- `release.json` / `include/bsess_brand.h` を `0.6.5`。BUILDING / INSTALL /
+  DARWIN_EXPERIMENTAL / demo metadata を更新。
+- ローカル実測（Linux/NixOS x86_64）:
+  - Release CTest 33/33 PASS（80.83秒）、ASan/UBSan CTest 33/33 PASS（80.88秒）。
+  - `test_demo.py` 実 PTY/GIF 11 tests PASS（2.56秒）。合成 TUI/CLI demo を `seshpeek 0.6.5` で再録画。
+- 以降の CI / publish / asset 検証結果は Release 0.6.5 節へ追記する。
