@@ -20,6 +20,8 @@
 > ⚠️ Cookie・保存パスワード・artifact はすべて候補であり、サーバーが受理した証明ではありません。
 > `--verify` は明示指定時だけ対象 URL に差分 GET を送り応答差分を記録しますが、認証成功や session の有効期間を証明しません。
 
+> 📜 License: [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE)。MIT 相当の許諾に、Anthropic とその関連主体を対象外とする追加条項（学習・評価等への利用を許諾しない権利留保）を加えたものです。全文と法的条件は [LICENSE](LICENSE) を参照してください。
+
 ## 🖥️ TUI
 
 ![合成データだけを使った seshui の実操作](assets/demo/tui.gif)
@@ -107,7 +109,8 @@ nix run github:Captain0hamu/seshpeek#seshui
 - 🐧 **Linux x86_64** — synthetic tests に加え、隔離した一時 profile で実 Firefox 161 / Google Chrome 158 の managed live、offline storage、`cookies --relaunch` を確認済み。
 - 🔐 **保存パスワード** — 隔離した実 gnome-keyring (Secret Service) で Chrome `Login Data` v11 の復号、実 NSS SDR で Firefox `encryptedUsername` / `encryptedPassword` の復号を確認済み。
 - 🌐 **差分検証** — 合成 Cookie を使った公開 HTTPS endpoint への `--verify` 差分 GET を確認済み（認証成立の証明ではない）。
-- ⏳ **未検証** — macOS native build / 実 macOS Chrome v10 / Keychain、実 KWallet5/6 daemon 経路、実資格情報による認証成立、Windows。macOS は Firefox offline / Chrome offline の実験的 source 対応で、managed live は未対応です。
+- 🍎 **macOS arm64** — contributor による macOS 27.2.1 実機確認で native build・CTest 18/18・`seshui` TUI・合成 Firefox offline（`cookies` / `storage` / `passwords` NSS SDR）を確認済み。実 Google Chrome 159 の隔離一時 profile では read-only Keychain 取得までは PASS したが、`v11` 暗号のため `cookies` / `passwords` 復号は未対応です。macOS x86_64 は CI のみ、managed live は未対応です。
+- ⏳ **未検証** — 実 KWallet5/6 daemon 経路、実資格情報による認証成立、Windows。macOS の Chrome `v11` 復号と x86_64 実機も未検証です。
 
 実測と未検証範囲の詳細は [docs/VALIDATION.ja.md](docs/VALIDATION.ja.md) を正とします。開発資料の入口は [docs/README.ja.md](docs/README.ja.md) です。
 公開最新版と開発 branch の機能は同一とは限りません。[Releases](https://github.com/Captain0hamu/seshpeek/releases) で版を確認してください。

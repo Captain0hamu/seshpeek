@@ -22,6 +22,8 @@
 > ⚠️ Cookies, saved passwords, and artifacts are always candidates, not proof of server acceptance.
 > `--verify` sends differential GETs to the target URL only when explicitly requested and records response differences; it does not prove authentication or session lifetime.
 
+> 📜 License: [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). MIT-style permission plus an additional exclusion reserving rights against Anthropic and its affiliates (including training/evaluation use). See [LICENSE](LICENSE) for the full terms.
+
 ## 🖥️ TUI
 
 ![Real seshui interaction with synthetic data only](assets/demo/tui.gif)
@@ -110,7 +112,8 @@ See [Build](BUILDING.md) for dependencies, source builds, macOS, and platform co
 - 🐧 **Linux x86_64:** beyond synthetic tests, managed live, offline storage, and `cookies --relaunch` were verified with real Firefox 161 / Google Chrome 158 using isolated temporary profiles.
 - 🔐 **Saved passwords:** Chrome `Login Data` v11 decryption via real gnome-keyring (Secret Service) and Firefox `encryptedUsername` / `encryptedPassword` decryption via real NSS SDR were verified in isolation.
 - 🌐 **Differential verification:** `--verify` differential GETs against a public HTTPS endpoint with a synthetic cookie were verified (not proof of authentication).
-- ⏳ **Unverified:** native macOS build, real macOS Chrome v10 / Keychain, real KWallet5/6 daemon path, authentication with real credentials, and Windows. macOS is experimental source support for offline Firefox / Chrome; managed live is unsupported.
+- 🍎 **macOS arm64:** a contributor reported native build, CTest 18/18, `seshui` TUI, and synthetic Firefox offline (`cookies` / `storage` / `passwords` NSS SDR) verification on real macOS 27.2.1. Isolated real Google Chrome 159 read-only Keychain access passed, but `cookies` / `passwords` decryption failed because Chrome stored `v11` ciphertext (unsupported). macOS x86_64 is CI-only; managed live is unsupported.
+- ⏳ **Unverified:** real KWallet5/6 daemon path, authentication with real credentials, and Windows. macOS Chrome `v11` decryption and x86_64 hardware are also unverified.
 
 See [docs/VALIDATION.ja.md](docs/VALIDATION.ja.md) for the validation record and the exact boundary between verified and unverified behavior, and [docs/README.ja.md](docs/README.ja.md) for the development docs index (Japanese).
 The development branch and latest published release may differ: check [Releases](https://github.com/Captain0hamu/seshpeek/releases).
