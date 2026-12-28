@@ -5,9 +5,9 @@
 実サイト手動確認の節に限り、ユーザーの明示許可を得て既存 Firefox profile を読み取った。
 実 Cookie/profile、account identity、応答 HTML は repo・検証ログへ保存していない。
 
-現行状態の目安（2026-12-28）: 公開 release は `v0.6.5`（main `112c781` / verification `7473b0a`、latest）。
-`v0.6.5` は macOS Firefox NSS 自動検出・`libmozglue` preload 修正（PR #8）と macOS 実機検証記録（PR #7）を含む。
-`v0.6.5` 後の main には TUI curl コピー、Playwright storageState 出力、`audit`、`mcp` を追加済み（次回 release 未作成）。
+現行状態の目安（2026-12-29）: 公開 release は `v0.6.6`（main `6a5960e` / verification `7473b0a`、latest）。
+`v0.6.6` は TUI の curl コピー（OSC 52）、Playwright `storageState` 出力、`audit` 静的衛生検査、
+`mcp` stdio サーバを追加し、macOS CI で見つかった TUI クリップボード描画順と UX test の lifetime 不具合を修正した release。
 公開文書の index は [README.ja.md](README.ja.md)。以下の各節は実施時点の記録としてそのまま保持する。
 
 ## Release 0.6.2（TUI 配色・工程表示・C++17 tests、2026-12-21）
@@ -2014,3 +2014,44 @@ Firefox copy の bytes は native source metadata に別途記録する。
 - ローカル実測（Linux/NixOS x86_64）: Release CTest 35/35 PASS（75.07秒）、ASan/UBSan CTest 35/35 PASS（75.09秒）。
   合成 TUI/CLI demo を `seshpeek 0.6.6` で再録画し、`test_demo.py` 実 PTY/GIF 11 tests PASS。
 - 以降の CI / publish / asset 検証結果は Release 0.6.6 節へ追記する。
+
+
+## Release 0.6.6（TUI copy / Playwright / audit / MCP、2026-12-29）
+
+- 固定 pair: main `6a5960e4764832501f2481e684f6cb51471d3bbb`、verification
+  `7473b0ad65a6c8361963fd35083b76af05a262e4`。annotated tag `v0.6.6` を push。
+- 変更:
+  - `seshui` Cookie 結果の選択中レコードを `y` で curl コマンドとして OSC 52 クリップボードへコピー
+    （redaction 状態を維持、`--redact` ロック時は redacted のみ、クリップボード非対応端末では利用不可）。
+  - `--format playwright`: Playwright `storageState`（`cookies` / `origins`、session expiry `-1`、
+    既知の SameSite のみ `Strict`/`Lax`/`None` に変換）。
+  - `audit`: selected cookie の静的衛生検査（`samesite-none-without-secure` /
+    `persistent-without-expires` / `broad-domain` / `long-lived` / `chunk-gap`）、値非出力、text / JSON / NDJSON。
+  - `mcp`: stdio JSON-RPC 2.0 のローカル MCP サーバ。`cookies_for`（既定 `[redacted]`、明示 `reveal` は
+    `--redact` でロック）と `tabs`（URL/title を除く metadata のみ）。stdout は protocol のみ、
+    network listener / browser launch なし。
+  - `3909a3e`: `seshui` の OSC 52 コピー出力を status 再描画より前に移動し、実 terminal テストが旧 frame の
+    途中でクリップボードシーケンスを読む競合を解消（macOS CI で検出）。
+  - `6a5960e`: `tests/test_ux.cpp` の cache mutation test で replacement を lambda が参照中に
+    `json_decref` していた use-after-free を、`Json` 所有コピーの保持に修正（Alpine portability CI で検出）。
+- ローカル実測（Linux/NixOS x86_64、最終 main `6a5960e`）:
+  - Release CTest 35/35 PASS（76.44秒）、ASan/UBSan CTest 35/35 PASS（76.39秒）。
+  - 合成 TUI/CLI demo は prep 時に `seshpeek 0.6.6` で再録画し、`test_demo.py` 実 PTY/GIF 11 tests PASS
+    （demo asset は prep 以降変更なし）。
+- CI: main `6a5960e` の push run `52316691707` は identity / native / portable /
+  darwin arm64・x86_64 / portability 6 構成の全 verification jobs success（attempt 1）。
+  途中の main run では macOS TUI test と Alpine UX test の失敗を上記修正で解消した。
+- tag `v0.6.6` の workflow_dispatch `52318200177`（`publish=true` / `latest=true`）は verify 全 job と
+  `publish / publish` が success（attempt 7）。attempt 1〜6 は hosted `macos-15` arm64 runner の容量待ちで
+  arm64 のみ cancelled となり、他 job は success、failed job の再実行で attempt 7 success。
+- 公開: GitHub Release `v0.6.6`（10 assets、draft=false、prerelease=false、latest）。
+  公開 asset を `gh release download` し、`SHA256SUMS` 9 entries 全件 OK、`PROVENANCE.txt` の
+  source=`6a5960e4764832501f2481e684f6cb51471d3bbb` / verification=`7473b0ad65a6c8361963fd35083b76af05a262e4`
+  一致、公開 binary `--version` が `seshpeek 0.6.6`、`help audit` / `help mcp` / `help tui` に各追加機能の
+  案内を確認。`--format playwright` が format として受理されることも確認。
+  source archive に `src/audit.c` / `src/mcp.c` / `tests/test_audit.cpp` / `tests/test_mcp.cpp` /
+  `tests/test_ux.cpp` と `release.json` 0.6.6 を確認。
+  `install.sh --artifact-dir` で `/tmp/opencode/release066-install` へ install し、
+  `seshpeek` / `bsess` / `seshui` の `--version` が `seshpeek 0.6.6` を返すことを確認。
+- 未検証範囲: 実 browser の新 format 受け入れ、OS 実機での MCP クライアント接続、実 credential を使った認証成立、
+  macOS x86_64 実機、macOS での Chrome `v11` 復号、実 KWallet5/6 daemon 経路、Windows / DPAPI。
