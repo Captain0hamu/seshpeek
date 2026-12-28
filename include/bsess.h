@@ -21,10 +21,7 @@ enum {
     BS_PROTOCOL = 8
 };
 
-typedef struct {
-    int code;
-    char message[512];
-} bs_error;
+#include "bsess_audit.h"
 typedef struct {
     const char *browser, *profile, *tab, *url, *context, *top_level_site;
     const char *instance, *backend, *format, *output, *binary, *patterns, *key_store;

@@ -73,7 +73,8 @@ static void help_usage(FILE *f, const char *cmd, bool color)
         help_syntax(f, cmd, color);
         help_syntax(f,
                     !strcmp(cmd, "session") || !strcmp(cmd, "cookies") ||
-                            !strcmp(cmd, "storage") || !strcmp(cmd, "passwords")
+                            !strcmp(cmd, "audit") || !strcmp(cmd, "storage") ||
+                            !strcmp(cmd, "passwords")
                         ? " [URL] [options]\n"
                     : !strcmp(cmd, "browser")      ? " COMMAND [options]\n"
                     : !strcmp(cmd, "completion")   ? " SHELL\n"
@@ -86,6 +87,7 @@ static void help_usage(FILE *f, const char *cmd, bool color)
     help_row(f, "urls", 20, "List URLs", color);
     help_row(f, "session URL", 20, "Inspect auth/CSRF candidates", color);
     help_row(f, "cookies URL", 20, "List cookies", color);
+    help_row(f, "audit URL", 20, "Static cookie hygiene candidates", color);
     help_row(f, "storage, sessions, passwords, artifacts", 20,
              "Storage, restore, passwords, artifact scan", color);
     help_row(f, "browser COMMAND", 20, "Manage a browser", color);
@@ -157,6 +159,7 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
           "tabs lists saved/live metadata; urls prints complete URLs, one per line.\n"
           "session extracts auth/CSRF candidates, not proof of login or a lifetime filter.\n"
           "cookies extracts all records within one URL/context; --name is exact.\n"
+          "audit reports static cookie hygiene candidates from selected records only.\n"
           "Values are secrets; use --redact to hide them. No authenticated requests.\n"
           "Human output shows essential fields; add --details (-d) for all fields/metadata.\n"
           "all is limited to the selected URL/context and supported source.\n"
@@ -171,6 +174,13 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
                     " %s https://example.test/\nTarget: URL, --url URL, --tab REF or "
                     "explicit --pick. Do not mix legacy -f/-a/-c/-s.\n\n",
                     cmd);
+        else if (!strcmp(cmd, "audit"))
+            fprintf(f,
+                    "Example: " BS_APP_NAME
+                    " audit https://example.test/\nTarget: URL, --url URL, --tab REF or "
+                    "explicit --pick.\nStatic candidate hygiene only; not server "
+                    "validation, authentication, or exploitation. Cookie values are "
+                    "never included.\nFormat: text, json, ndjson.\n\n");
         else if (!strcmp(cmd, "storage"))
             fprintf(f,
                     "Example: " BS_APP_NAME
@@ -227,6 +237,7 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
         help_row(f, "sessions", 20, "List Firefox/Chrome restorable sessions", color);
         help_row(f, "passwords", 20, "List saved passwords (candidates marked)", color);
         help_row(f, "artifacts", 20, "Scan credential artifacts and token patterns", color);
+        help_row(f, "audit URL", 20, "Static cookie hygiene candidates", color);
         help_row(f, "browser launch", 20, "Start a managed browser", color);
         help_row(f, "browser stop", 20, "Stop a managed browser", color);
         help_row(f, "completion SHELL", 20, "Generate shell completion", color);
@@ -243,7 +254,8 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
     const bs_optdef *defs = bs_option_registry(&n);
     for (size_t i = 0; i < n; i++) {
         const char *name = defs[i].name;
-        bool purpose = cmd && (!strcmp(cmd, "session") || !strcmp(cmd, "cookies"));
+        bool purpose =
+            cmd && (!strcmp(cmd, "session") || !strcmp(cmd, "cookies") || !strcmp(cmd, "audit"));
         bool metadata =
             cmd && (!strcmp(cmd, "tabs") || !strcmp(cmd, "urls") || !strcmp(cmd, "profiles"));
         if ((purpose || metadata) && (defs[i].short_name == 'f' || defs[i].short_name == 'a' ||
@@ -258,6 +270,11 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
             if (!allowed || (defs[i].short_name && name[0] == 'v'))
                 continue;
         }
+        if (cmd && !strcmp(cmd, "audit") && !strcmp(name, "name"))
+            continue;
+        if (cmd && !strcmp(cmd, "audit") &&
+            (!strcmp(name, "verify") || !strcmp(name, "relaunch") || !strcmp(name, "min-score")))
+            continue;
         if (cmd &&
             ((strcmp(cmd, "cookies") && !strcmp(name, "name")) ||
              (!purpose && !strcmp(name, "pick")) ||
@@ -388,6 +405,33 @@ static bool emit(json_t *data, const bs_options *o, bs_error *e)
         if (!bs_export_cookies(f, data, o->format, e)) {
             fclose(f);
             free(buffer);
+            return false;
+        }
+    } else if (!strcmp(o->format, "ndjson") && o->command && !strcmp(o->command, "audit")) {
+        /* Audit NDJSON streams one finding object per line and a final summary
+         * object; no cookie values or partial records. */
+        json_t *lines = bs_audit_ndjson_objects(data, e);
+        if (!lines) {
+            fclose(f);
+            free(buffer);
+            return false;
+        }
+        bool ok = true;
+        for (size_t i = 0; ok && i < json_array_size(lines); ++i) {
+            char *s = json_dumps(json_array_get(lines, i),
+                                 JSON_COMPACT | JSON_ENSURE_ASCII | JSON_ENCODE_ANY);
+            if (!s)
+                ok = false;
+            else {
+                ok = fprintf(f, "%s\n", s) >= 0;
+                free(s);
+            }
+        }
+        json_decref(lines);
+        if (!ok) {
+            fclose(f);
+            free(buffer);
+            bs_fail(e, BS_IO, "JSON encoding failed");
             return false;
         }
     } else if (!strcmp(o->format, "ndjson")) {
@@ -803,7 +847,8 @@ static int execute_command(bs_options o, const char *cmd, bool explicit_command,
             goto error;
         goto done;
     }
-    bool preset = !strcmp(cmd, "session") || !strcmp(cmd, "cookies");
+    bool audit_cmd = !strcmp(cmd, "audit");
+    bool preset = !strcmp(cmd, "session") || !strcmp(cmd, "cookies") || audit_cmd;
     bool simple =
         preset || !strcmp(cmd, "tabs") || !strcmp(cmd, "urls") || !strcmp(cmd, "profiles");
     if (preset && pos < argc && pos + 1 == argc && !o.url) {
@@ -827,12 +872,33 @@ static int execute_command(bs_options o, const char *cmd, bool explicit_command,
         bs_fail(err, BS_USAGE, "--verify is only valid for cookies/extract");
         goto error;
     }
+    if (audit_cmd && cookie_export_format(o.format)) {
+        bs_fail(err, BS_USAGE,
+                "audit format must be text, json or ndjson; cookie export formats are not valid");
+        goto error;
+    }
+    if (audit_cmd && o.verify) {
+        bs_fail(err, BS_USAGE, "--verify is not valid for audit; audit is static-only");
+        goto error;
+    }
+    if (audit_cmd && o.relaunch) {
+        bs_fail(err, BS_USAGE, "--relaunch is not valid for audit");
+        goto error;
+    }
+    if (audit_cmd && o.min_score_set) {
+        bs_fail(err, BS_USAGE, "--min-score is not valid for audit");
+        goto error;
+    }
     if (o.min_score_set && strcmp(cmd, "artifacts")) {
         bs_fail(err, BS_USAGE, "--min-score is only valid for artifacts");
         goto error;
     }
-    if (o.diff && strcmp(cmd, "cookies") && strcmp(cmd, "session") && strcmp(cmd, "extract")) {
-        bs_fail(err, BS_USAGE, "--diff is only valid for cookies/session/extract and new extraction commands");
+    if (o.diff && strcmp(cmd, "cookies") && strcmp(cmd, "session") && strcmp(cmd, "extract") &&
+        strcmp(cmd, "audit") && strcmp(cmd, "storage") && strcmp(cmd, "sessions") &&
+        strcmp(cmd, "passwords") && strcmp(cmd, "artifacts")) {
+        bs_fail(err, BS_USAGE,
+                "--diff is only valid for cookies/session/extract, audit and new extraction "
+                "commands");
         goto error;
     }
     if (o.relaunch && strcmp(cmd, "cookies") && strcmp(cmd, "session") && strcmp(cmd, "extract")) {
@@ -847,23 +913,23 @@ static int execute_command(bs_options o, const char *cmd, bool explicit_command,
         }
         o.fetch = !strcmp(cmd, "session");
         o.session = o.fetch;
-        o.all = !o.fetch;
+        o.all = !o.fetch || audit_cmd;
         o.cookies = o.all;
-        if (!o.url && !o.tab && !o.pick) {
+        if (!audit_cmd && !o.url && !o.tab && !o.pick) {
             bs_fail(err, BS_USAGE,
                     "Target required; try " BS_APP_NAME
                     " session https://example.test/ or session --pick");
             goto error;
         }
     }
-    if (o.name && strcmp(cmd, "cookies")) {
+    if (o.name && strcmp(cmd, "cookies") && !audit_cmd) {
         bs_fail(err, BS_USAGE,
                 "--name is only valid for cookies; try " BS_APP_NAME
                 " cookies URL --name sessionid");
         goto error;
     }
     if (o.pick && (!preset || o.url || o.tab)) {
-        bs_fail(err, BS_USAGE, "--pick requires session/cookies without a URL or --tab");
+        bs_fail(err, BS_USAGE, "--pick requires session/cookies/audit without a URL or --tab");
         goto error;
     }
     if (o.pick && (!isatty(STDIN_FILENO) || !isatty(STDERR_FILENO))) {
@@ -1144,6 +1210,74 @@ static int execute_command(bs_options o, const char *cmd, bool explicit_command,
     if (o.verify && !bs_verify_cookies(cookies, o.url, o.timeout_ms, &verification_summary, err)) {
         json_decref(verification_summary);
         goto error;
+    }
+    if (audit_cmd) {
+        json_t *audit = bs_audit_records(cookies, (double)time(NULL), err);
+        if (!audit)
+            goto error;
+        json_t *limits = json_object_get(audit, "limitations");
+        if (!live && !strcmp(o.browser, "firefox"))
+            json_array_append_new(
+                limits,
+                json_string(
+                    "Only disk-persisted Firefox records; memory-only/private cookies may be "
+                    "absent."));
+        if (!live && !strcmp(o.browser, "chrome"))
+            json_array_append_new(
+                limits,
+                json_string("Only disk-persisted Chrome records; unflushed, memory-only and "
+                            "private cookies may be absent; offline state may be stale."));
+        result = json_object();
+        if (result) {
+            bool built = json_object_set_new(result, "schema_version", json_integer(1)) == 0 &&
+                         json_object_set_new(result, "tool_version", json_string(BSESS_VERSION)) ==
+                             0 &&
+                         json_object_set_new(result, "browser", json_string(o.browser)) == 0 &&
+                         json_object_set_new(result, "backend",
+                                             json_string(live ? "live" : "offline")) == 0 &&
+                         json_object_set_new(result, "url", json_string(o.url)) == 0 &&
+                         json_object_set_new(result, "context",
+                                             json_string(o.context ? o.context : "unknown")) == 0 &&
+                         json_object_set_new(result, "profile",
+                                             json_string(profile     ? profile
+                                                         : o.profile ? o.profile
+                                                                     : "managed")) == 0 &&
+                         json_object_set_new(result, "source",
+                                             source ? json_incref(source) : json_null()) == 0 &&
+                         json_object_set(result, "score", json_object_get(audit, "score")) == 0 &&
+                         json_object_set(result, "count", json_object_get(audit, "count")) == 0 &&
+                         json_object_set(result, "findings",
+                                         json_object_get(audit, "findings")) == 0 &&
+                         json_object_set(result, "validation",
+                                         json_object_get(audit, "validation")) == 0 &&
+                         json_object_set_new(result, "limitations", json_deep_copy(limits)) ==
+                             0 &&
+                         json_object_set(result, "analyzed_cookies",
+                                         json_object_get(audit, "analyzed_cookies")) == 0 &&
+                         json_object_set(result, "raw_score",
+                                         json_object_get(audit, "raw_score")) == 0 &&
+                         json_object_set(result, "severity_counts",
+                                         json_object_get(audit, "severity_counts")) == 0 &&
+                         json_object_set(result, "thresholds",
+                                         json_object_get(audit, "thresholds")) == 0;
+            if (!built) {
+                json_decref(result);
+                result = NULL;
+            }
+        }
+        json_decref(audit);
+        if (!result) {
+            bs_fail(err, BS_IO, "Out of memory");
+            goto error;
+        }
+        if (o.diff && !bs_apply_diff(result, o.diff, err)) {
+            json_decref(result);
+            result = NULL;
+            goto error;
+        }
+        if (!emit(result, &o, err))
+            goto error;
+        goto done;
     }
     stage = bs_now();
     bundles = (o.fetch || o.session) ? bs_session_select(&cookies, &o, err) : json_array();
@@ -1789,11 +1923,12 @@ static bool validate_segment_usage(const bs_options *o, const char *cmd, int arg
     }
     if (strcmp(cmd, "profiles") && strcmp(cmd, "tabs") && strcmp(cmd, "urls") &&
         strcmp(cmd, "doctor") && strcmp(cmd, "extract") && strcmp(cmd, "session") &&
-        strcmp(cmd, "cookies")) {
+        strcmp(cmd, "cookies") && strcmp(cmd, "audit")) {
         bs_fail(e, BS_USAGE, "Unknown command");
         return false;
     }
-    bool preset = !strcmp(cmd, "session") || !strcmp(cmd, "cookies");
+    bool audit_cmd = !strcmp(cmd, "audit");
+    bool preset = !strcmp(cmd, "session") || !strcmp(cmd, "cookies") || audit_cmd;
     if (strcmp(cmd, "profiles") && strcmp(cmd, "tabs") && strcmp(cmd, "urls") &&
         strcmp(cmd, "doctor") && strcmp(cmd, "extract")) {
         if (argc > 1 || (argc == 1 && o->url)) {
@@ -1815,15 +1950,25 @@ static bool validate_segment_usage(const bs_options *o, const char *cmd, int arg
         bs_fail(e, BS_USAGE, "--verify is only valid for cookies/extract");
         return false;
     }
+    if (audit_cmd && (o->verify || o->relaunch || o->min_score_set)) {
+        bs_fail(e, BS_USAGE, "--verify/--min-score/--relaunch are not valid for audit");
+        return false;
+    }
+    if (audit_cmd && cookie_export_format(o->format)) {
+        bs_fail(e, BS_USAGE,
+                "audit format must be text, json or ndjson; cookie export formats are not valid");
+        return false;
+    }
     if (o->min_score_set && strcmp(cmd, "artifacts")) {
         bs_fail(e, BS_USAGE, "--min-score is only valid for artifacts");
         return false;
     }
     if (o->diff && strcmp(cmd, "cookies") && strcmp(cmd, "session") && strcmp(cmd, "extract") &&
         strcmp(cmd, "storage") && strcmp(cmd, "sessions") && strcmp(cmd, "passwords") &&
-        strcmp(cmd, "artifacts")) {
+        strcmp(cmd, "artifacts") && !audit_cmd) {
         bs_fail(e, BS_USAGE,
-                "--diff is only valid for cookies/session/extract and new extraction commands");
+                "--diff is only valid for cookies/session/extract, audit and new extraction "
+                "commands");
         return false;
     }
     if (o->relaunch && strcmp(cmd, "cookies") && strcmp(cmd, "session") && strcmp(cmd, "extract")) {
@@ -1836,21 +1981,27 @@ static bool validate_segment_usage(const bs_options *o, const char *cmd, int arg
                     "Do not mix session/cookies with -f/-a/-c/-s; use legacy extract instead");
             return false;
         }
-        if (!o->url && !o->tab && !o->pick && argc == 0) {
+        if (!audit_cmd && !o->url && !o->tab && !o->pick && argc == 0) {
             bs_fail(e, BS_USAGE,
                     "Target required; try " BS_APP_NAME
                     " session https://example.test/ or session --pick");
             return false;
         }
+        if (audit_cmd && !o->url && !o->tab && !o->pick && argc == 0) {
+            bs_fail(e, BS_USAGE,
+                    "Target required; try " BS_APP_NAME
+                    " audit https://example.test/ or audit --pick");
+            return false;
+        }
     }
-    if (o->name && strcmp(cmd, "cookies")) {
+    if (o->name && strcmp(cmd, "cookies") && !audit_cmd) {
         bs_fail(e, BS_USAGE,
                 "--name is only valid for cookies; try " BS_APP_NAME
                 " cookies URL --name sessionid");
         return false;
     }
     if (o->pick && (!preset || o->url || o->tab || argc)) {
-        bs_fail(e, BS_USAGE, "--pick requires session/cookies without a URL or --tab");
+        bs_fail(e, BS_USAGE, "--pick requires session/cookies/audit without a URL or --tab");
         return false;
     }
     if (o->pick && (!isatty(STDIN_FILENO) || !isatty(STDERR_FILENO))) {
@@ -1957,6 +2108,11 @@ int main(int argc, char **argv)
         bs_options merged = merge_segment(&inv, &inv.segments[i]);
         if (!validate_options(&merged, &e))
             goto error;
+        const char *seg_cmd = inv.segments[i].command ? inv.segments[i].command : "extract";
+        if (!strcmp(seg_cmd, "audit") && cookie_export_format(merged.format))
+            bs_fail(&e, BS_USAGE,
+                    "audit format must be text, json or ndjson; cookie export formats are not "
+                    "valid");
     }
     if (inv.global.help) {
         for (size_t i = 0; i < inv.count; ++i) {
@@ -1981,6 +2137,12 @@ int main(int argc, char **argv)
         bs_options merged = merge_segment(&inv, seg);
         if (!validate_segment_usage(&merged, cmd, seg->npos, seg->pos, &e))
             goto error;
+        if (!strcmp(cmd, "audit") && cookie_export_format(merged.format)) {
+            bs_fail(&e, BS_USAGE,
+                    "audit format must be text, json or ndjson; cookie export formats are not "
+                    "valid");
+            goto error;
+        }
     }
     for (size_t i = 0; i < inv.count; ++i) {
         bs_segment *seg = &inv.segments[i];

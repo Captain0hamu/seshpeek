@@ -49,6 +49,21 @@ static char *canonical_key(const json_t *record, const char *kind)
                             json_object_get(record, fields[i])
                                 ? json_object_get(record, fields[i])
                                 : json_null());
+    } else if (!strcmp(kind, "findings")) {
+        const char *fields[] = {"rule", "severity", "score", "message"};
+        for (size_t i = 0; i < sizeof fields / sizeof *fields; ++i)
+            json_object_set(identity, fields[i],
+                            json_object_get(record, fields[i])
+                                ? json_object_get(record, fields[i])
+                                : json_null());
+        /* Findings identify cookie scope only; never include a value. */
+        const char *cookie_files[] = {"name", "domain", "path", "context"};
+        json_t *cookie = json_object_get(record, "cookie");
+        for (size_t i = 0; i < sizeof cookie_files / sizeof *cookie_files; ++i)
+            json_object_set(identity, cookie_files[i],
+                            json_is_object(cookie) && json_object_get(cookie, cookie_files[i])
+                                ? json_object_get(cookie, cookie_files[i])
+                                : json_null());
     } else {
         json_t *id = json_object_get(record, "id");
         if (id)
@@ -132,7 +147,8 @@ bool bs_apply_diff(json_t *result, const char *path, bs_error *e)
         bs_fail(e, BS_SOURCE, "Invalid diff baseline JSON/NDJSON");
         return false;
     }
-    const char *kinds[] = {"cookies", "storage", "passwords", "artifacts", "sessions"};
+    const char *kinds[] = {"cookies", "storage", "passwords", "artifacts", "sessions",
+                           "findings"};
     const char *kind = NULL;
     json_t *current = NULL, *old_array = NULL;
     for (size_t i = 0; i < sizeof kinds / sizeof *kinds; ++i) {

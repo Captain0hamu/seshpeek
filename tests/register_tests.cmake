@@ -160,10 +160,12 @@ else()
   add_test(NAME chrome-profiles COMMAND test-chrome-profiles $<TARGET_FILE:${BS_RELEASE_NAME}>)
   bs_source_cxx(test-extended-features test_extended_features.cpp)
   add_test(NAME extended-features COMMAND test-extended-features $<TARGET_FILE:${BS_RELEASE_NAME}>)
+  bs_source_cxx(test-audit test_audit.cpp)
+  add_test(NAME audit COMMAND test-audit $<TARGET_FILE:${BS_RELEASE_NAME}>)
   bs_source_cxx(test-mcp test_mcp.cpp)
   add_test(NAME mcp COMMAND test-mcp $<TARGET_FILE:${BS_RELEASE_NAME}>)
   set_tests_properties(session-json branding platform-runtime integration ux completion
-    offline-extra live-protocol chrome-offline chrome-profiles extended-features mcp
+    offline-extra live-protocol chrome-offline chrome-profiles extended-features audit mcp
     PROPERTIES TIMEOUT 120)
 endif()
 

@@ -15,7 +15,7 @@ const std::set<std::string> kShort = {"-f", "-a", "-c", "-s", "-b", "-d", "-h", 
 const std::set<std::string> kRoot = {
     "profiles", "tabs", "urls", "session", "cookies", "extract", "help",
     "doctor", "completion", "browser", "tui", "mcp", "storage", "sessions",
-    "passwords", "artifacts"};
+    "passwords", "artifacts", "audit"};
 const std::regex kCaseMarker("^@@BSESS_CASE_([0-9]+)@@$");
 
 std::string fish_quote(const std::string& text) {
@@ -501,6 +501,7 @@ TEST(completion, bash) {
         {{"bsess", "ur"}, {"urls"}},
         {{"bsess", "sess"}, {"session", "sessions"}},
         {{"bsess", "cook"}, {"cookies"}},
+        {{"bsess", "aud"}, {"audit"}},
         {{"bsess", "ext"}, {"extract"}},
         {{"bsess", "hel"}, {"help"}},
         {{"bsess", "session", "--js"}, {"--json"}},

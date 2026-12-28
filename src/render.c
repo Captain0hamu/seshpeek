@@ -952,6 +952,205 @@ static void doctor(FILE *f, json_t *data, bool color, bool details)
     (void)details;
 }
 
+static void audit_cookie(FILE *f, json_t *c, bool color)
+{
+    label(f, "  Cookie", color);
+    fputs(": ", f);
+    bool first = true;
+    if (json_is_string(json_object_get(c, "name"))) {
+        paint(f, color, C_TITLE);
+        escape_bytes(f, json_string_value(json_object_get(c, "name")),
+                     json_string_length(json_object_get(c, "name")));
+        paint(f, color, C_RESET);
+        first = false;
+    }
+    static const struct {
+        const char *key, *label;
+    } fields[] = {{"domain", "Domain"}, {"path", "Path"}, {"context", "Context"},
+                  {"role", "Role"},   {"same_site", "SameSite"}};
+    for (size_t i = 0; i < sizeof fields / sizeof fields[0]; ++i) {
+        json_t *v = json_object_get(c, fields[i].key);
+        if (first)
+            first = false;
+        else
+            fputs("  ", f);
+        label(f, fields[i].label, color);
+        fputs(": ", f);
+        styled_value(f, v, color,
+                     !strcmp(fields[i].key, "domain") ? C_URL
+                     : !strcmp(fields[i].key, "context") || !strcmp(fields[i].key, "role")
+                         ? C_REF
+                         : C_DIM);
+    }
+    fputc('\n', f);
+    label(f, "  Flags", color);
+    fputs(": ", f);
+    bool flag_first = true;
+    static const struct {
+        const char *key, *on, *off;
+    } flags[] = {{"secure", "Secure", "insecure"}, {"host_only", "Host-only", "domain"},
+                 {"session_only", "Session-only", "persistent"}};
+    for (size_t i = 0; i < sizeof flags / sizeof flags[0]; ++i) {
+        json_t *v = json_object_get(c, flags[i].key);
+        if (!json_is_boolean(v))
+            continue;
+        if (!flag_first)
+            fputc(' ', f);
+        paint(f, color, json_is_true(v) ? C_FLAG : C_WARN);
+        fputs(json_is_true(v) ? flags[i].on : flags[i].off, f);
+        paint(f, color, C_RESET);
+        flag_first = false;
+    }
+    if (flag_first)
+        fputs("unknown", f);
+    fputc('\n', f);
+    label(f, "  Expiry", color);
+    fputs(": ", f);
+    json_t *expires = json_object_get(c, "expires");
+    if (json_is_number(expires)) {
+        double seconds = json_number_value(expires);
+        if (seconds >= 0 && seconds <= 253402300799.0) {
+            time_t t = (time_t)seconds;
+            struct tm utc;
+            char text[64];
+            if (gmtime_r(&t, &utc) && strftime(text, sizeof text, "%Y-%m-%dT%H:%M:%SZ", &utc)) {
+                paint(f, color, C_DIM);
+                fputs(text, f);
+                paint(f, color, C_RESET);
+            } else
+                styled_value(f, expires, color, C_DIM);
+        } else
+            styled_value(f, expires, color, C_DIM);
+        if (json_is_true(json_object_get(c, "expired")))
+            fputs(" (expired)", f);
+    } else {
+        fputs("unknown", f);
+        json_t *session = json_object_get(c, "session_only");
+        if (json_is_true(session))
+            fputs(" (session-only)", f);
+        else if (json_is_false(session))
+            fputs(" (persistent, no expires)", f);
+    }
+    fputs("  ", f);
+    label(f, "Detail", color);
+    fputs(": ", f);
+    styled_value(f, json_object_get(c, "detail"), color, C_DIM);
+    json_t *partition = json_object_get(c, "partition");
+    if (partition && !json_is_null(partition) &&
+        !(json_is_string(partition) && json_string_length(partition) == 0)) {
+        fputs("  ", f);
+        label(f, "Partition", color);
+        fputs(": ", f);
+        styled_value(f, partition, color, C_DIM);
+        if (json_is_string(json_object_get(c, "partition_kind"))) {
+            fputs(" (", f);
+            styled_value(f, json_object_get(c, "partition_kind"), color, C_DIM);
+            fputc(')', f);
+        }
+    }
+    json_t *index = json_object_get(c, "chunk_index");
+    if (json_is_integer(index)) {
+        fputs("  ", f);
+        label(f, "Chunk index", color);
+        fputs(": ", f);
+        styled_value(f, index, color, C_DIM);
+    }
+}
+
+static void audit_report(FILE *f, json_t *data, bool color, bool details)
+{
+    heading(f, "Audit", color);
+    fputc('\n', f);
+    const char *fields[][2] = {{"Validation", "validation"}};
+    for (size_t i = 0; i < 1; ++i) {
+        label(f, fields[i][0], color);
+        fputs(": ", f);
+        styled_value(f, json_object_get(data, fields[i][1]), color, C_WARN);
+        fputc('\n', f);
+    }
+    label(f, "Score", color);
+    fputs(": ", f);
+    styled_value(f, json_object_get(data, "score"), color, C_FLAG);
+    fputs("  ", f);
+    label(f, "Findings", color);
+    fputs(": ", f);
+    styled_value(f, json_object_get(data, "count"), color, C_DIM);
+    fputs("  ", f);
+    label(f, "Analyzed cookies", color);
+    fputs(": ", f);
+    styled_value(f, json_object_get(data, "analyzed_cookies"), color, C_DIM);
+    fputc('\n', f);
+    json_t *counts = json_object_get(data, "severity_counts");
+    if (json_is_object(counts)) {
+        label(f, "Severity counts", color);
+        fputs(": ", f);
+        label(f, "high", color);
+        fputs("=", f);
+        styled_value(f, json_object_get(counts, "high"), color, C_SECRET);
+        fputs(" ", f);
+        label(f, "medium", color);
+        fputs("=", f);
+        styled_value(f, json_object_get(counts, "medium"), color, C_WARN);
+        fputs(" ", f);
+        label(f, "low", color);
+        fputs("=", f);
+        styled_value(f, json_object_get(counts, "low"), color, C_DIM);
+        fputc('\n', f);
+    }
+    json_t *thresholds = json_object_get(data, "thresholds");
+    if (details && json_is_object(thresholds)) {
+        label(f, "Thresholds", color);
+        fputs(": long-lived days=", f);
+        styled_value(f, json_object_get(thresholds, "long_lived_days"), color, C_DIM);
+        fputs(" persistent cap days=", f);
+        styled_value(f, json_object_get(thresholds, "persistent_cap_days"), color, C_DIM);
+        fputs(" raw score=", f);
+        styled_value(f, json_object_get(data, "raw_score"), color, C_DIM);
+        fputc('\n', f);
+    }
+    json_t *findings = json_object_get(data, "findings");
+    if (!json_is_array(findings) || !json_array_size(findings)) {
+        fputs("  No static findings in the selected scope.\n", f);
+    } else {
+        size_t i;
+        json_t *finding;
+        json_array_foreach(findings, i, finding)
+        {
+            fputc('\n', f);
+            label(f, "Finding", color);
+            fprintf(f, " %zu  ", i + 1);
+            label(f, "Rule", color);
+            fputs(": ", f);
+            styled_value(f, json_object_get(finding, "rule"), color, C_REF);
+            fputs("  ", f);
+            label(f, "Severity", color);
+            fputs(": ", f);
+            const char *severity = bs_str(finding, "severity");
+            styled_value(f, json_object_get(finding, "severity"), color,
+                         !strcmp(severity, "high")   ? C_SECRET
+                         : !strcmp(severity, "medium") ? C_WARN
+                                                       : C_DIM);
+            fputs("  ", f);
+            label(f, "Score", color);
+            fputs(": ", f);
+            styled_value(f, json_object_get(finding, "score"), color, C_WARN);
+            fputc('\n', f);
+            label(f, "  Message", color);
+            fputs(": ", f);
+            styled_value(f, json_object_get(finding, "message"), color, C_TITLE);
+            fputc('\n', f);
+            json_t *cookie = json_object_get(finding, "cookie");
+            if (json_is_object(cookie))
+                audit_cookie(f, cookie, color);
+        }
+    }
+    if (details) {
+        messages(f, "Limitation", json_object_get(data, "limitations"), color);
+        if (json_object_get(data, "diff"))
+            diff_report(f, json_object_get(data, "diff"), color, details);
+    }
+}
+
 void bs_ux_render(FILE *f, json_t *data, const bs_options *o)
 {
     const char *cmd = o && o->command ? o->command : "extract";
@@ -975,6 +1174,10 @@ void bs_ux_render(FILE *f, json_t *data, const bs_options *o)
     }
     if (!strcmp(cmd, "profiles")) {
         profiles(f, data, color, details);
+        return;
+    }
+    if (!strcmp(cmd, "audit")) {
+        audit_report(f, data, color, details);
         return;
     }
     if (!strcmp(cmd, "storage") || !strcmp(cmd, "sessions") || !strcmp(cmd, "passwords") ||

@@ -62,8 +62,8 @@ static const command_def commands[] = {
     {"profiles", ROOT, OTHER},  {"tabs", ROOT, OTHER},       {"urls", ROOT, OTHER},
     {"session", ROOT, OTHER},   {"cookies", ROOT, OTHER},    {"extract", ROOT, OTHER},
     {"storage", ROOT, OTHER},   {"sessions", ROOT, OTHER},   {"passwords", ROOT, OTHER},
-    {"artifacts", ROOT, OTHER}, {"help", ROOT, ROOT},        {"doctor", ROOT, OTHER},
-    {"completion", ROOT, COMPLETION}, {"browser", ROOT, BROWSER},
+    {"artifacts", ROOT, OTHER}, {"audit", ROOT, OTHER},      {"help", ROOT, ROOT},
+    {"doctor", ROOT, OTHER},    {"completion", ROOT, COMPLETION}, {"browser", ROOT, BROWSER},
     {"launch", BROWSER, LAUNCH}, {"stop", BROWSER, STOP},    {"tui", ROOT, TUI},
     {"mcp", ROOT, MCP}};
 
