@@ -302,7 +302,8 @@ TEST(cli, cookie_exports) {
     CHECK_EQ(env_lines.size(), static_cast<size_t>(5));
     CHECK_CONTAINS(env, "theme='TEST-PREFERENCE'");
 
-    for (const std::string format : {"netscape", "curl", "har", "burp-json", "env"}) {
+    for (const std::string format : {"netscape", "curl", "har", "burp-json", "env",
+                                     "playwright"}) {
         std::string redacted = f.extract({"-ac", "--redact", "--format", format}).out;
         for (const char* secret : {"TEST-SESSION-ONLY", "TEST-CSRF-ONLY",
                                     "TEST-AUTH-ONLY", "TEST-PREFERENCE",
@@ -315,6 +316,154 @@ TEST(cli, cookie_exports) {
                                    "--url", url, "-ac", "--format", "env"}, 3);
     CHECK_EQ(invalid.out, std::string());
     CHECK_CONTAINS(invalid.err, "environment variable");
+}
+
+TEST(cli, playwright_storage_state) {
+    CliFixture f;
+    f.insert_cookie("sessiononly", "TEST-SESSION-COOKIE", "example.test", "/", 0, 0,
+                    0, "", 0, 0, std::nullopt, std::nullopt, 1);
+    f.insert_cookie("strict", "TEST-STRICT", "example.test", "/app", std::nullopt,
+                    1, 0, "", 2);
+    f.insert_cookie("lax", "TEST-LAX", "example.test", "/app", std::nullopt,
+                    0, 1, "", 1);
+    // The offline reader maps moz_cookies.sameSite 0/1/2 to none/lax/strict and
+    // leaves other values unknown.
+    f.insert_cookie("none", "TEST-NONE", "example.test", "/app", std::nullopt,
+                    0, 0, "", 0);
+    f.insert_cookie("weird", "TEST-WEIRD", "example.test", "/app", std::nullopt,
+                    0, 0, "", 4);
+    f.insert_cookie("escaped", "TEST-\"quoted\"\\line\nbreak\tend\x01", "example.test",
+                    "/app", std::nullopt, 0, 0, "", 1);
+
+    Json report = parse_json(f.extract({"-ac"}).out);
+    json_t* cookies = jget(report.get(), "cookies");
+    std::map<std::string, json_t*> by_name;
+    std::vector<std::string> order;
+    for (size_t i = 0; i < json_array_size(cookies); ++i) {
+        json_t* cookie = jat(cookies, i);
+        by_name[jfield(cookie, "name")] = cookie;
+        order.push_back(jfield(cookie, "name"));
+    }
+    CHECK_EQ(order.size(), static_cast<size_t>(10));
+
+    std::string raw = f.extract({"-ac", "--format", "playwright"}).out;
+    Json state = parse_json(raw);
+    CHECK(json_is_object(state.get()));
+    json_t* list = jget(state.get(), "cookies");
+    CHECK(json_is_array(list));
+    CHECK_EQ(json_array_size(list), order.size());
+    CHECK(json_is_array(jget(state.get(), "origins")));
+    CHECK_EQ(json_array_size(jget(state.get(), "origins")), static_cast<size_t>(0));
+    std::map<std::string, json_t*> out;
+    for (size_t i = 0; i < json_array_size(list); ++i) {
+        json_t* cookie = jat(list, i);
+        CHECK_EQ(jfield(cookie, "name"), order[i]);
+        out[jfield(cookie, "name")] = cookie;
+    }
+    for (const auto& [name, cookie] : out) {
+        (void)name;
+        for (const char* key : {"name", "value", "domain", "path", "expires",
+                                "httpOnly", "secure"})
+            CHECK(jhas(cookie, key));
+        CHECK(json_is_string(jget(cookie, "name")));
+        CHECK(json_is_string(jget(cookie, "value")));
+        CHECK(json_is_string(jget(cookie, "domain")));
+        CHECK(json_is_string(jget(cookie, "path")));
+        CHECK(json_is_integer(jget(cookie, "expires")));
+        CHECK(json_is_boolean(jget(cookie, "httpOnly")));
+        CHECK(json_is_boolean(jget(cookie, "secure")));
+        CHECK(!jhas(cookie, "hostOnly"));
+        CHECK(!jhas(cookie, "session"));
+    }
+    CHECK_EQ(jfield(out["sessionid"], "domain"), std::string(".example.test"));
+    CHECK_EQ(jfield(out["sessionid"], "path"), std::string("/"));
+    CHECK_EQ(jfield(out["sessionid"], "value"), std::string("TEST-SESSION-ONLY"));
+    CHECK(jbool(jget(out["sessionid"], "httpOnly")));
+    CHECK(jbool(jget(out["sessionid"], "secure")));
+    CHECK_EQ(jint(jget(out["sessionid"], "expires")),
+             static_cast<int64_t>(jdouble(jget(by_name["sessionid"], "expires"))));
+    CHECK_EQ(jint(jget(out["sessiononly"], "expires")), static_cast<int64_t>(-1));
+    CHECK(!jbool(jget(out["sessiononly"], "httpOnly")));
+    CHECK(!jbool(jget(out["sessiononly"], "secure")));
+    CHECK_EQ(jfield(out["sessiononly"], "value"), std::string("TEST-SESSION-COOKIE"));
+    CHECK_EQ(jfield(out["auth_token"], "path"), std::string("/app"));
+    CHECK_EQ(jint(jget(out["auth_token"], "expires")),
+             static_cast<int64_t>(jdouble(jget(by_name["auth_token"], "expires"))));
+    CHECK_EQ(jfield(out["theme"], "domain"), std::string("example.test"));
+    CHECK_EQ(jint(jget(out["theme"], "expires")),
+             static_cast<int64_t>(jdouble(jget(by_name["theme"], "expires"))));
+    CHECK_EQ(jfield(out["strict"], "sameSite"), std::string("Strict"));
+    CHECK_EQ(jfield(out["lax"], "sameSite"), std::string("Lax"));
+    CHECK_EQ(jfield(out["none"], "sameSite"), std::string("None"));
+    CHECK(!jhas(out["weird"], "sameSite"));
+    CHECK_EQ(jfield(out["escaped"], "sameSite"), std::string("Lax"));
+    CHECK_EQ(jfield(out["escaped"], "value"),
+             std::string("TEST-\"quoted\"\\line\nbreak\tend\x01"));
+    CHECK_CONTAINS(raw, "\\\"quoted\\\"");
+    CHECK_CONTAINS(raw, "\\nbreak\\tend\\u0001");
+
+    RunResult empty = f.run_cli({"-b", "firefox", "--profile", f.profile.string(),
+                                 "--url", "https://not-present.invalid/", "-ac",
+                                 "--format", "playwright"});
+    Json empty_state = parse_json(empty.out);
+    CHECK(json_is_array(jget(empty_state.get(), "cookies")));
+    CHECK_EQ(json_array_size(jget(empty_state.get(), "cookies")), static_cast<size_t>(0));
+    CHECK(json_is_array(jget(empty_state.get(), "origins")));
+    CHECK_EQ(json_array_size(jget(empty_state.get(), "origins")), static_cast<size_t>(0));
+
+    std::string redacted = f.extract({"-ac", "--redact", "--format", "playwright"}).out;
+    Json redacted_state = parse_json(redacted);
+    for (size_t i = 0; i < json_array_size(jget(redacted_state.get(), "cookies")); ++i)
+        CHECK_EQ(jfield(jat(jget(redacted_state.get(), "cookies"), i), "value"),
+                 std::string("[redacted]"));
+    for (const char* secret : {"TEST-SESSION-ONLY", "TEST-CSRF-ONLY", "TEST-AUTH-ONLY",
+                               "TEST-PREFERENCE", "TEST-SESSION-COOKIE", "TEST-STRICT",
+                               "TEST-LAX", "TEST-NONE", "TEST-WEIRD"})
+        CHECK_NOT_CONTAINS(redacted, secret);
+
+    RunResult unknown = f.run_cli({"-b", "firefox", "--profile", f.profile.string(),
+                                   "--url", "https://example.test/app/page", "-ac",
+                                   "--format", "playwright-unknown"}, 2);
+    CHECK_EQ(unknown.out, std::string());
+    CHECK_CONTAINS(unknown.err, "Unknown format");
+    std::string help = f.run_cli({"--help"}).out;
+    CHECK_CONTAINS(help, "--format VALUE");
+    std::string completion = f.run_cli({"completion", "bash"}).out;
+    CHECK_CONTAINS(completion, "playwright");
+}
+
+TEST(cli, playwright_unknown_same_site_and_session_absence) {
+    CliFixture f;
+    fs::path profile = f.root / "minimal-playwright";
+    Sqlite db = firefox_fixture(profile, false);
+    int64_t now = unix_time();
+    db.exec_bind("INSERT INTO moz_cookies VALUES (?,?,?,?,?,?,?,?)",
+                 {"example.test", "/", "plain", "TEST-PLAIN", now + 3600,
+                  static_cast<int64_t>(0), static_cast<int64_t>(0), std::string()});
+    db.close();
+    RunResult result = f.run_cli({"-b", "firefox", "--profile", profile.string(),
+                                  "--url", "https://example.test/", "-ac", "--format",
+                                  "playwright"});
+    Json state = parse_json(result.out);
+    json_t* list = jget(state.get(), "cookies");
+    CHECK_EQ(json_array_size(list), static_cast<size_t>(4));
+    bool found_plain = false;
+    for (size_t i = 0; i < json_array_size(list); ++i) {
+        json_t* cookie = jat(list, i);
+        // SameSite is unavailable in this schema and must not be invented.
+        CHECK(!jhas(cookie, "sameSite"));
+        if (jfield(cookie, "name") == "plain") {
+            found_plain = true;
+            CHECK_EQ(jfield(cookie, "value"), std::string("TEST-PLAIN"));
+            CHECK_EQ(jfield(cookie, "domain"), std::string("example.test"));
+            CHECK_EQ(jfield(cookie, "path"), std::string("/"));
+            CHECK_EQ(jint(jget(cookie, "expires")), now + 3600);
+            CHECK(json_is_false(jget(cookie, "httpOnly")));
+            CHECK(json_is_false(jget(cookie, "secure")));
+        }
+    }
+    CHECK(found_plain);
+    CHECK(json_is_array(jget(state.get(), "origins")));
 }
 
 TEST(cli, all_cookie_scope) {
@@ -506,7 +655,8 @@ TEST(cli, exclusive_wal_copy) {
     std::transform(source.begin(), source.end(), source.begin(),
                    [](unsigned char c) { return std::tolower(c); });
     CHECK_CONTAINS(source, "copy");
-    for (const std::string format : {"netscape", "curl", "har", "burp-json", "env"})
+    for (const std::string format : {"netscape", "curl", "har", "burp-json", "env",
+                                     "playwright"})
         f.extract({"-ac", "--format", format});
     CHECK(before == snapshot());
 }

@@ -370,7 +370,7 @@ TEST(completion, enums) {
         {"--browser", {"firefox", "chrome"}},
         {"--backend", {"auto", "offline", "live"}},
         {"--format", {"text", "json", "ndjson", "netscape", "curl", "har",
-                      "burp-json", "env"}},
+                      "burp-json", "env", "playwright"}},
         {"--color", {"auto", "always", "never"}}};
     for (const auto& [option, values] : enums) {
         CHECK(f.candidates({option, ""}) == values);

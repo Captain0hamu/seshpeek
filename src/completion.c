@@ -24,7 +24,7 @@ static const bs_optdef options[] = {
     {"top-level-site", 0, true, NULL, "Specify the top-level site"},
     {"instance", 0, true, NULL, "Select a managed instance"},
     {"backend", 0, true, "auto offline live", "Select a backend"},
-    {"format", 0, true, "text json ndjson netscape curl har burp-json env",
+    {"format", 0, true, "text json ndjson netscape curl har burp-json env playwright",
      "Select the output format"},
     {"include-expired", 0, false, NULL, "Include persisted expired cookies"},
     {"verify", 0, false, NULL, "Differentially verify selected cookies against target URL"},

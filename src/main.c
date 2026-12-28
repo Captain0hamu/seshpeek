@@ -326,7 +326,8 @@ static void text_render(FILE *f, json_t *v, int depth)
 static bool cookie_export_format(const char *format)
 {
     return !strcmp(format, "netscape") || !strcmp(format, "curl") || !strcmp(format, "har") ||
-           !strcmp(format, "burp-json") || !strcmp(format, "env");
+           !strcmp(format, "burp-json") || !strcmp(format, "env") ||
+           !strcmp(format, "playwright");
 }
 static bool emit(json_t *data, const bs_options *o, bs_error *e)
 {
@@ -344,9 +345,7 @@ static bool emit(json_t *data, const bs_options *o, bs_error *e)
             bs_ux_render(f, data, o);
         else
             text_render(f, data, 0);
-    } else if (!strcmp(o->format, "netscape") || !strcmp(o->format, "curl") ||
-               !strcmp(o->format, "har") || !strcmp(o->format, "burp-json") ||
-               !strcmp(o->format, "env")) {
+    } else if (cookie_export_format(o->format)) {
         if (!bs_export_cookies(f, data, o->format, e)) {
             fclose(f);
             free(buffer);
@@ -1502,7 +1501,8 @@ static bool validate_options(const bs_options *o, bs_error *e)
     else if (!o->format || (strcmp(o->format, "text") && strcmp(o->format, "json") &&
                             strcmp(o->format, "ndjson") && strcmp(o->format, "netscape") &&
                             strcmp(o->format, "curl") && strcmp(o->format, "har") &&
-                            strcmp(o->format, "burp-json") && strcmp(o->format, "env")))
+                            strcmp(o->format, "burp-json") && strcmp(o->format, "env") &&
+                            strcmp(o->format, "playwright")))
         bs_fail(e, BS_USAGE, "Unknown format");
     else if (!enum_ok(o->color, "auto", "always", "never"))
         bs_fail(e, BS_USAGE, "Unknown color mode; use auto, always or never");

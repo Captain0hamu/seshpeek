@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <time.h>
 
 static const char *field(const json_t *cookie, const char *key)
@@ -464,6 +465,111 @@ static bool export_burp(FILE *f, const json_t *cookies, bs_error *e)
     return !ferror(f);
 }
 
+/* Playwright storageState (packages/protocol NetworkCookie): sameSite accepts
+ * only "Strict", "Lax" or "None". Unknown or unspecified SameSite values are
+ * omitted instead of being guessed. */
+static const char *playwright_same_site(const json_t *cookie)
+{
+    const char *raw = json_string_value(json_object_get(cookie, "same_site"));
+    if (!raw)
+        return NULL;
+    if (!strcasecmp(raw, "strict"))
+        return "Strict";
+    if (!strcasecmp(raw, "lax"))
+        return "Lax";
+    if (!strcasecmp(raw, "none"))
+        return "None";
+    return NULL;
+}
+
+static bool export_playwright(FILE *f, const json_t *cookies, bs_error *e)
+{
+    json_t *root = json_object();
+    if (!root) {
+        bs_fail(e, BS_IO, "Out of memory");
+        return false;
+    }
+    json_t *list = json_array();
+    if (!attach_object(root, "cookies", list) || !attach_object(root, "origins", json_array())) {
+        bs_fail(e, BS_IO, "Out of memory");
+        goto fail;
+    }
+    size_t count;
+    export_order *order = export_order_cookies(cookies, &count);
+    if (!order) {
+        bs_fail(e, BS_IO, "Out of memory");
+        goto fail;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const json_t *c = order[i].record;
+        if (!json_is_object(c)) {
+            free(order);
+            bs_fail(e, BS_SOURCE, "Invalid cookie record for export");
+            goto fail;
+        }
+        /* Playwright rejects expired cookies when restoring storageState. */
+        json_t *raw_expires = json_object_get(c, "expires");
+        bool session = json_is_true(json_object_get(c, "session_only"));
+        json_t *expires;
+        if (session)
+            expires = json_integer(-1);
+        else if (json_is_number(raw_expires)) {
+            double value = json_number_value(raw_expires);
+            if (!isfinite(value) || value < -1.0 || value >= 9223372036854775808.0) {
+                free(order);
+                bs_fail(e, BS_SOURCE, "Cookie expiry is out of range for playwright export");
+                goto fail;
+            }
+            expires = value < 0 ? json_integer(-1) : json_integer((json_int_t)floor(value));
+        } else
+            expires = json_integer(-1);
+        json_t *item = json_object();
+        if (!item) {
+            json_decref(expires);
+            free(order);
+            bs_fail(e, BS_IO, "Out of memory");
+            goto fail;
+        }
+        const char *same_site = playwright_same_site(c);
+        bool ok =
+            attach_object(item, "name", json_string(field(c, "name"))) &&
+            attach_object(item, "value", json_string(field(c, "value"))) &&
+            attach_object(item, "domain", json_string(field(c, "domain"))) &&
+            attach_object(item, "path", json_string(field(c, "path"))) &&
+            attach_object(item, "expires", expires) &&
+            attach_object(item, "httpOnly",
+                          json_boolean(json_is_true(json_object_get(c, "http_only")))) &&
+            attach_object(item, "secure", json_boolean(json_is_true(json_object_get(c, "secure"))));
+        if (ok && same_site)
+            ok = attach_object(item, "sameSite", json_string(same_site));
+        if (!ok) {
+            json_decref(item);
+            free(order);
+            bs_fail(e, BS_IO, "Cannot allocate playwright cookie");
+            goto fail;
+        }
+        if (json_array_append_new(list, item)) {
+            /* json_array_append_new consumes item even on failure. */
+            free(order);
+            bs_fail(e, BS_IO, "Cannot allocate playwright cookie list");
+            goto fail;
+        }
+    }
+    free(order);
+    char *text = json_dumps(root, JSON_INDENT(2) | JSON_ENSURE_ASCII);
+    if (!text) {
+        bs_fail(e, BS_IO, "Cannot encode playwright output");
+        goto fail;
+    }
+    fprintf(f, "%s\n", text);
+    free(text);
+    json_decref(root);
+    return !ferror(f);
+fail:
+    json_decref(root);
+    return false;
+}
+
 bool bs_export_cookies(FILE *f, const json_t *data, const char *format, bs_error *e)
 {
     const json_t *cookies = json_object_get(data, "cookies");
@@ -481,6 +587,8 @@ bool bs_export_cookies(FILE *f, const json_t *data, const char *format, bs_error
         return export_har(f, data, cookies, e);
     if (!strcmp(format, "burp-json"))
         return export_burp(f, cookies, e);
+    if (!strcmp(format, "playwright"))
+        return export_playwright(f, cookies, e);
     bs_fail(e, BS_USAGE, "Unknown cookie export format");
     return false;
 }
