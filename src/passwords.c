@@ -80,19 +80,46 @@ static char *nss_library_from_binary_directory(void)
     return result;
 }
 
+static void *nss_dlopen(const char *path)
+{
+#ifdef __APPLE__
+    /* Firefox.app bundles libnss3.dylib with @rpath/libmozglue.dylib in the same directory. */
+    const char *slash = strrchr(path, '/');
+    if (slash) {
+        size_t dir_len = (size_t)(slash - path);
+        char *mozglue = NULL;
+        if (asprintf(&mozglue, "%.*s/libmozglue.dylib", (int)dir_len, path) >= 0 && mozglue) {
+            if (access(mozglue, R_OK) == 0)
+                (void)dlopen(mozglue, RTLD_LAZY | RTLD_GLOBAL);
+            free(mozglue);
+        }
+    }
+#endif
+    return dlopen(path, RTLD_NOW | RTLD_LOCAL);
+}
+
 static bool nss_load(nss_api *nss, bs_error *e)
 {
     memset(nss, 0, sizeof *nss);
     const char *configured = bs_env("NSS_LIBRARY");
     char *from_binary = nss_library_from_binary_directory();
-    const char *candidates[] = {configured && *configured ? configured : NULL, "libnss3.so",
+    const char *candidates[] = {configured && *configured ? configured : NULL,
+                                "libnss3.so",
                                 "libnss3.dylib",
                                 "/usr/lib/x86_64-linux-gnu/libnss3.so",
                                 "/usr/lib/aarch64-linux-gnu/libnss3.so",
-                                from_binary, NULL};
+#ifdef __APPLE__
+                                "/opt/homebrew/opt/nss/lib/libnss3.dylib",
+                                "/usr/local/opt/nss/lib/libnss3.dylib",
+                                "/opt/homebrew/lib/libnss3.dylib",
+                                "/usr/local/lib/libnss3.dylib",
+                                "/Applications/Firefox.app/Contents/MacOS/libnss3.dylib",
+#endif
+                                from_binary,
+                                NULL};
     for (size_t i = 0; i < sizeof candidates / sizeof *candidates && !nss->handle; ++i)
         if (candidates[i])
-            nss->handle = dlopen(candidates[i], RTLD_NOW | RTLD_LOCAL);
+            nss->handle = nss_dlopen(candidates[i]);
     free(from_binary);
     if (!nss->handle) {
         bs_fail(e, BS_UNSUPPORTED, "Firefox saved-password decryption requires libnss3");
