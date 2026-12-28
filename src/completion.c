@@ -51,7 +51,7 @@ static const bs_optdef options[] = {
     {"help", 'h', false, NULL, "Show help"},
     {"version", 'v', false, NULL, "Show the version"}};
 
-typedef enum { ROOT, BROWSER, LAUNCH, STOP, COMPLETION, TUI, OTHER } command_state;
+typedef enum { ROOT, BROWSER, LAUNCH, STOP, COMPLETION, TUI, MCP, OTHER } command_state;
 
 typedef struct {
     const char *name;
@@ -64,7 +64,8 @@ static const command_def commands[] = {
     {"storage", ROOT, OTHER},   {"sessions", ROOT, OTHER},   {"passwords", ROOT, OTHER},
     {"artifacts", ROOT, OTHER}, {"help", ROOT, ROOT},        {"doctor", ROOT, OTHER},
     {"completion", ROOT, COMPLETION}, {"browser", ROOT, BROWSER},
-    {"launch", BROWSER, LAUNCH}, {"stop", BROWSER, STOP},    {"tui", ROOT, TUI}};
+    {"launch", BROWSER, LAUNCH}, {"stop", BROWSER, STOP},    {"tui", ROOT, TUI},
+    {"mcp", ROOT, MCP}};
 
 static bool tui_option(const bs_optdef *definition)
 {
@@ -72,6 +73,17 @@ static bool tui_option(const bs_optdef *definition)
                                           "tab",      "url",       "context",    "top-level-site",
                                           "patterns", "key-store", "timeout-ms", "color",
                                           "redact",   "help",      "version",   "include-expired"};
+    for (size_t i = 0; i < sizeof allowed / sizeof allowed[0]; ++i)
+        if (!strcmp(definition->name, allowed[i]))
+            return true;
+    return false;
+}
+
+/* The stdio MCP server accepts only its own process-level options; tool
+ * scope is passed inside JSON-RPC tool arguments, never as CLI flags. */
+static bool mcp_option(const bs_optdef *definition)
+{
+    static const char *const allowed[] = {"timeout-ms", "redact", "help", "version"};
     for (size_t i = 0; i < sizeof allowed / sizeof allowed[0]; ++i)
         if (!strcmp(definition->name, allowed[i]))
             return true;
@@ -390,7 +402,7 @@ int bs_complete_words(int argc, char **argv, FILE *out, bs_error *e)
         return output_status(out, e);
     }
     if (pending) {
-        if (state != TUI || tui_option(pending))
+        if ((state != TUI || tui_option(pending)) && (state != MCP || mcp_option(pending)))
             option_values(out, pending, current, "", 0);
         return output_status(out, e);
     }
@@ -398,7 +410,8 @@ int bs_complete_words(int argc, char **argv, FILE *out, bs_error *e)
         const char *equal = strchr(current + 2, '=');
         if (equal) {
             const bs_optdef *opt = long_option(current + 2, (size_t)(equal - current - 2));
-            if (opt && opt->argument && (state != TUI || tui_option(opt)))
+            if (opt && opt->argument && (state != TUI || tui_option(opt)) &&
+                (state != MCP || mcp_option(opt)))
                 option_values(out, opt, equal + 1, current, (size_t)(equal - current + 1));
             return output_status(out, e);
         }
@@ -415,7 +428,8 @@ int bs_complete_words(int argc, char **argv, FILE *out, bs_error *e)
     }
     if (!current[0] || current[0] == '-') {
         for (size_t i = 0; i < sizeof(options) / sizeof(options[0]); ++i) {
-            if (state == TUI && !tui_option(&options[i]))
+            if ((state == TUI && !tui_option(&options[i])) ||
+                (state == MCP && !mcp_option(&options[i])))
                 continue;
             char name[64];
             (void)snprintf(name, sizeof(name), "--%s", options[i].name);

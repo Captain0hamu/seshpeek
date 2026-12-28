@@ -1,4 +1,5 @@
 #include "bsess.h"
+#include "bsess_mcp.h"
 #include "bsess_platform.h"
 #include "bsess_tui.h"
 #include <ctype.h>
@@ -192,6 +193,31 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
                     " %s\nMetadata only; --tab selects one tab for urls.\n"
                     "Add --details for IDs/generation/source metadata.\n\n",
                     cmd);
+        else if (!strcmp(cmd, "mcp"))
+            fprintf(f,
+                    "Example: " BS_APP_NAME
+                    " mcp [--redact] [--timeout-ms MS]\n"
+                    "Line-delimited JSON-RPC 2.0 on stdin/stdout (MCP stdio transport).\n"
+                    "Methods: initialize, notifications/initialized, ping, tools/list, "
+                    "tools/call.\n"
+                    "Tools: cookies_for(url, profile?, browser?, backend?, instance?, "
+                    "context?,\n"
+                    "        include_expired?, reveal?) and tabs(profile?, browser?, "
+                    "backend?,\n"
+                    "        instance?, context?).\n"
+                    "Security boundary: no network listener, no implicit browser launch, no\n"
+                    "authenticated HTTP request, and no claim that a server accepted a "
+                    "session.\n"
+                    "Cookie values are [redacted] unless reveal=true is passed explicitly;\n"
+                    "--redact locks redaction for the whole server. tabs returns metadata "
+                    "only.\n"
+                    "stdout carries protocol messages only; diagnostics go to stderr without "
+                    "ANSI.\n"
+                    "Only --redact, --timeout-ms, --color never, --help and --version are "
+                    "valid\n"
+                    "on the command line; tool scope is passed inside JSON-RPC arguments.\n"
+                    "A request line longer than 1 MiB is rejected with a JSON-RPC error.\n"
+                    "No TTY is required. Exit 0 on stdin EOF; 7 on transport failure.\n\n");
     } else {
         help_syntax(f, "\nCommands:\n", color);
         help_row(f, "profiles", 20, "List browser profiles", color);
@@ -205,6 +231,7 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
         help_row(f, "browser stop", 20, "Stop a managed browser", color);
         help_row(f, "completion SHELL", 20, "Generate shell completion", color);
         help_row(f, "tui", 20, "Open the TUI (or run " BS_TUI_NAME ")", color);
+        help_row(f, "mcp", 20, "Run local stdio MCP server for agents", color);
         fputs("Also: profiles (metadata), doctor (requires -b), extract (legacy).\n"
               "Useful options: --profile ID_OR_PATH, --json, --redact, --details, --color auto|always|never.\n"
               "Compatibility: bsess and BSESS_* remain supported; runtime namespace is unchanged.\n"
@@ -222,6 +249,15 @@ static void help(FILE *f, const char *cmd, const bs_options *options)
         if ((purpose || metadata) && (defs[i].short_name == 'f' || defs[i].short_name == 'a' ||
                                       defs[i].short_name == 'c' || defs[i].short_name == 's'))
             continue;
+        if (cmd && !strcmp(cmd, "mcp")) {
+            const char *mcp_allowed[] = {"redact", "timeout-ms", "help", "version"};
+            bool allowed = false;
+            for (size_t k = 0; k < sizeof mcp_allowed / sizeof mcp_allowed[0]; ++k)
+                if (!strcmp(name, mcp_allowed[k]))
+                    allowed = true;
+            if (!allowed || (defs[i].short_name && name[0] == 'v'))
+                continue;
+        }
         if (cmd &&
             ((strcmp(cmd, "cookies") && !strcmp(name, "name")) ||
              (!purpose && !strcmp(name, "pick")) ||
@@ -512,6 +548,17 @@ static int execute_command(bs_options o, const char *cmd, bool explicit_command,
             goto error;
         }
         rc = bs_tui_run(&o, err);
+        if (err->code)
+            goto error;
+        goto done;
+    }
+    if (!strcmp(cmd, "mcp")) {
+        if (pos != argc) {
+            bs_fail(err, BS_USAGE, "mcp accepts no positional arguments");
+            goto error;
+        }
+        fflush(stdout);
+        rc = bs_mcp_run(&o, err);
         if (err->code)
             goto error;
         goto done;
@@ -1608,6 +1655,44 @@ static bool validate_segment_usage(const bs_options *o, const char *cmd, int arg
         }
         return true;
     }
+    if (!strcmp(cmd, "mcp")) {
+        if (argc) {
+            bs_fail(e, BS_USAGE, "mcp accepts no positional arguments");
+            return false;
+        }
+        if (o->format && strcmp(o->format, "text")) {
+            bs_fail(e, BS_USAGE,
+                    "--format/--json is not valid with mcp; stdout carries JSON-RPC messages only");
+            return false;
+        }
+        if (o->output) {
+            bs_fail(e, BS_USAGE, "--output is not valid with mcp");
+            return false;
+        }
+        if (o->color && strcmp(o->color, "auto") && strcmp(o->color, "never")) {
+            bs_fail(e, BS_USAGE, "--color always is not valid with mcp");
+            return false;
+        }
+        if (o->browser || o->profile || o->instance || o->tab || o->url || o->context ||
+            o->top_level_site || o->name || o->binary || o->patterns || o->diff ||
+            o->fetch || o->all || o->cookies || o->session || o->pick || o->verify ||
+            o->relaunch || o->headless || o->temporary || o->details || o->min_score_set ||
+            o->include_expired) {
+            bs_fail(e, BS_USAGE,
+                    "Scope/format options are not valid with mcp; pass tool arguments inside "
+                    "JSON-RPC tools/call");
+            return false;
+        }
+        if (strcmp(o->backend, "auto")) {
+            bs_fail(e, BS_USAGE, "--backend is not valid with mcp; pass it as a tool argument");
+            return false;
+        }
+        if (o->key_store && strcmp(o->key_store, "auto")) {
+            bs_fail(e, BS_USAGE, "--key-store is not valid with mcp");
+            return false;
+        }
+        return true;
+    }
     if (!strcmp(cmd, "completion")) {
         if (argc != 1) {
             bs_fail(e, BS_USAGE, "completion requires bash, zsh or fish");
@@ -1794,6 +1879,14 @@ static bool validate_segment_usage(const bs_options *o, const char *cmd, int arg
 
 int main(int argc, char **argv)
 {
+    /* Test-only deterministic stall for MCP child timeout tests; never set
+     * by the product or documented as a feature. */
+    const char *mcp_test_delay = getenv("BSESS_MCP_TEST_BLOCK_MS");
+    if (mcp_test_delay && *mcp_test_delay) {
+        long delay = strtol(mcp_test_delay, NULL, 10);
+        if (delay > 0 && delay <= 60000)
+            usleep((useconds_t)delay * 1000u);
+    }
     const char *entry = argc > 0 && argv[0] ? strrchr(argv[0], '/') : NULL;
     entry = entry ? entry + 1 : argc > 0 && argv[0] ? argv[0] : BS_APP_NAME;
     bool tui_entry = BS_TUI_NAME[0] && !strcmp(entry, BS_TUI_NAME);
@@ -1880,7 +1973,8 @@ int main(int argc, char **argv)
     for (size_t i = 0; i < inv.count; ++i) {
         bs_segment *seg = &inv.segments[i];
         const char *cmd = seg->command ? seg->command : "extract";
-        if (inv.count > 1 && (!strcmp(cmd, "completion") || !strcmp(cmd, "tui"))) {
+        if (inv.count > 1 &&
+            (!strcmp(cmd, "completion") || !strcmp(cmd, "tui") || !strcmp(cmd, "mcp"))) {
             bs_fail(&e, BS_USAGE, "%s must be the only command", cmd);
             goto error;
         }

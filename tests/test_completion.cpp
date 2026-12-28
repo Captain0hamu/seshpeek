@@ -14,7 +14,7 @@ const std::set<std::string> kFlags = {
 const std::set<std::string> kShort = {"-f", "-a", "-c", "-s", "-b", "-d", "-h", "-v"};
 const std::set<std::string> kRoot = {
     "profiles", "tabs", "urls", "session", "cookies", "extract", "help",
-    "doctor", "completion", "browser", "tui", "storage", "sessions",
+    "doctor", "completion", "browser", "tui", "mcp", "storage", "sessions",
     "passwords", "artifacts"};
 const std::regex kCaseMarker("^@@BSESS_CASE_([0-9]+)@@$");
 
@@ -362,6 +362,20 @@ TEST(completion, tui_scope_options_exclude_machine_and_launch_flags) {
         for (const auto& flag : kFlags) CHECK_CONTAINS(script, "# --" + flag);
         CHECK_NOT_CONTAINS(script, "eval ");
     }
+}
+
+TEST(completion, mcp_scope_options_exclude_machine_and_scope_flags) {
+    CompletionFixture f;
+    auto mcp = f.candidates({"mcp", "--"});
+    std::set<std::string> candidates(mcp.begin(), mcp.end());
+    CHECK(candidates ==
+          (std::set<std::string>{"--redact", "--timeout-ms", "--help", "--version"}));
+    CHECK(f.candidates({"mcp", "--format", ""}).empty());
+    CHECK(f.candidates({"mcp", "--color", ""}).empty());
+    CHECK(f.candidates({"mcp", "--profile", ""}).empty());
+    CHECK(f.candidates({"mcp", "--browser", ""}).empty());
+    CHECK(f.candidates({"mcp", "--backend", ""}).empty());
+    CHECK(f.candidates({"mcp", "--timeout-ms", "10"}).empty());
 }
 
 TEST(completion, enums) {
