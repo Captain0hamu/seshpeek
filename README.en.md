@@ -13,10 +13,11 @@
 ## ✨ What it reads
 
 - 🗂️ **Browser session state:** persisted tabs / URLs, Firefox session restore, and Chrome SNSS session files.
-- 🍪 **Cookies:** RFC 6265 applicability, scope-preserving cookie records, and Netscape / curl / HAR / Burp JSON / env export.
+- 🍪 **Cookies:** RFC 6265 applicability, scope-preserving cookie records, Netscape / curl / HAR / Burp JSON / env / Playwright storageState export, and static hygiene `audit`.
 - 💾 **Web storage:** localStorage / IndexedDB / extension storage from Chrome LevelDB or Firefox SQLite offline, and from a selected tab of a managed live instance.
 - 🔑 **Saved passwords:** Chrome `Login Data` / Firefox `logins.json` candidates. Decryption is attempted only when the OS key store / NSS is available, and values remain candidates.
 - 🧰 **Developer artifact candidates:** known local files such as `~/.aws/credentials`, `.env`, and shell history scanned with token patterns.
+- 🧠 **Agent integration:** local stdio MCP server `seshpeek mcp` (`cookies_for` / `tabs`, redacted by default).
 - 🔍 **Diff and verification:** `--verify` differential GET responses, `--diff` baseline comparison, and `--relaunch` headless extraction from a temporary profile copy.
 
 > ⚠️ Cookies, saved passwords, and artifacts are always candidates, not proof of server acceptance.
@@ -31,7 +32,8 @@
 Values are hidden by default in the TUI. Press `?` for controls.
 Cookie results start collapsed per cookie; `l` / `Right` / `Enter` expands or folds only the
 selected cookie's `{ ... }` contents, and `j` / `k` moves between cookies (moving away folds the
-open cookie).
+open cookie). Press `y` to copy a curl command for the selected cookie via OSC 52 while keeping
+the current redaction state.
 A step indicator (Browser → Profile → Tabs → Item → Result) and a semantic color palette
 (ref / title / URL / value / warning) keep the screen readable; the selected row is highlighted.
 `--color never`, `NO_COLOR`, and `TERM=dumb` are respected.
@@ -50,6 +52,7 @@ After cloning, try it without a real profile (Nix):
 - 🎯 **Understand scope:** inspect cookies without losing domain, path, container, or partition distinctions.
 - 🧩 **Inspect candidates:** see session / CSRF candidates and the naming rules behind them.
 - 💾 **Inspect web storage:** use `storage` for localStorage / IndexedDB / extension storage.
+- 🩺 **Audit cookie hygiene:** use `audit` for static SameSite/Secure mismatches, broad domains, long-lived expiry, and split-cookie gaps.
 - 🔑 **Inspect saved passwords:** use `passwords` for Chrome / Firefox candidates and their decryption status.
 - 🧰 **Scan developer environments:** use `artifacts` for known credential files, `.env`, and token patterns with scores.
 - 🔄 **Export to other tools:** emit only the cookies applicable to the target URL as Netscape cookies.txt, curl, HAR, Burp JSON, or env.

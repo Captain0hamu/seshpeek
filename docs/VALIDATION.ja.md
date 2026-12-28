@@ -5,8 +5,9 @@
 実サイト手動確認の節に限り、ユーザーの明示許可を得て既存 Firefox profile を読み取った。
 実 Cookie/profile、account identity、応答 HTML は repo・検証ログへ保存していない。
 
-現行状態の目安（2026-12-28）: 公開 release は `v0.6.4`（main `53797ec` / verification `7473b0a`、latest）。
-`v0.6.5` は macOS Firefox NSS 自動検出・`libmozglue` preload 修正と macOS 実機検証記録を含む予定。
+現行状態の目安（2026-12-28）: 公開 release は `v0.6.5`（main `112c781` / verification `7473b0a`、latest）。
+`v0.6.5` は macOS Firefox NSS 自動検出・`libmozglue` preload 修正（PR #8）と macOS 実機検証記録（PR #7）を含む。
+`v0.6.5` 後の main には TUI curl コピー、Playwright storageState 出力、`audit`、`mcp` を追加済み（次回 release 未作成）。
 公開文書の index は [README.ja.md](README.ja.md)。以下の各節は実施時点の記録としてそのまま保持する。
 
 ## Release 0.6.2（TUI 配色・工程表示・C++17 tests、2026-12-21）
@@ -1962,3 +1963,43 @@ Firefox copy の bytes は native source metadata に別途記録する。
   - Release CTest 33/33 PASS（80.83秒）、ASan/UBSan CTest 33/33 PASS（80.88秒）。
   - `test_demo.py` 実 PTY/GIF 11 tests PASS（2.56秒）。合成 TUI/CLI demo を `seshpeek 0.6.5` で再録画。
 - 以降の CI / publish / asset 検証結果は Release 0.6.5 節へ追記する。
+
+
+## Release 0.6.5（macOS NSS 自動検出修正・実機検証記録、2026-12-28）
+
+- 固定 pair: main `112c7815f574d03c69b007161227bb2769c7994a`、verification
+  `7473b0ad65a6c8361963fd35083b76af05a262e4`。annotated tag `v0.6.5` を push。
+- 変更:
+  - PR #8 `src/passwords.c`: macOS で Homebrew `nss` の keg-only path と
+    `/Applications/Firefox.app/Contents/MacOS/libnss3.dylib` を自動検出し、同階層の
+    `libmozglue.dylib` を先読み。既存の `SESHPEEK_NSS_LIBRARY` / `FIREFOX_BINARY` 経路は維持。
+  - PR #7: macOS 27.2.1 arm64 実機での native build・CTest 18/18・`seshui` TUI・合成 Firefox offline、
+    隔離合成 Chrome 159 の Keychain read-only 取得 / `v11` 未対応を docs に記録。
+    NSS の説明は自動検出に合わせて更新。
+- CI: main `112c781` の push run `52299927622` は identity / native / portable /
+  darwin arm64・x86_64 / portability 6 構成の全 verification jobs success（attempt 1）。
+- tag `v0.6.5` の workflow_dispatch `52301618719`（`publish=true` / `latest=true`）は verify 全 job と
+  `publish / publish` が success（run attempt 2。初回は hosted `macos-15` arm64 runner の容量待ちで
+  キャンセル、再実行で success）。
+- 公開: GitHub Release `v0.6.5`（10 assets、draft=false、prerelease=false、latest）。
+  公開 asset を `gh release download` し、`SHA256SUMS` 9 entries 全件 OK、`PROVENANCE.txt` の source/verification SHA
+  一致、公開 binary `--version` が `seshpeek 0.6.5`、`help tui` に Cookie 折りたたみ案内を確認。
+  source archive に `src/passwords.c` / `src/tui_render.c` / `tests/test_tui.cpp` と
+  `release.json` 0.6.5 を確認。
+  `install.sh --artifact-dir` で `/tmp/opencode/release065-install` へ install し、
+  `seshpeek` / `bsess` / `seshui` の `--version` が `seshpeek 0.6.5` を返すことを確認。
+- 未検証範囲: macOS x86_64 実機、Chrome `v11` 復号、実 KWallet5/6 daemon 経路、Windows / DPAPI、
+  実資格情報による認証成立。macOS arm64 の実測は contributor 報告（issue #4 / PR #7 / #8）に基づく。
+
+
+## main 追加機能（TUI copy / Playwright export / audit / MCP、2026-12-28）
+
+- `seshui` Cookie 結果の選択中レコードを `y` で curl コマンドとして OSC 52 クリップボードへコピー（redaction 状態を維持、`--redact` ロック時は redacted のみ、クリップボード非対応端末では利用不可）。
+- `--format playwright`: Playwright `storageState`（`cookies` / `origins`、session expiry `-1`、既知の SameSite のみ `Strict`/`Lax`/`None` に変換）。
+- `audit`: selected cookie の静的衛生検査（`samesite-none-without-secure` / `persistent-without-expires` / `broad-domain` / `long-lived` / `chunk-gap`）、値非出力、text / JSON / NDJSON。
+- `mcp`: stdio JSON-RPC 2.0 のローカル MCP サーバ。`cookies_for`（既定 `[redacted]`、明示 `reveal` は `--redact` でロック）と `tabs`（URL/title を除く metadata のみ）。stdout は protocol のみ、network listener / browser launch なし。
+- ソース: `src/audit.c` / `include/bsess_audit.h` / `src/mcp.c` / `include/bsess_mcp.h` を追加、`src/export.c` / `src/tui.c` / `src/tui_render.c` / `src/main.c` / `src/render.c` / `src/completion.c` / `src/diff.c` を更新。合成 fixture のみでテスト。
+- ローカル実測（Linux/NixOS x86_64）:
+  - Release CTest 35/35 PASS（72.53秒）、ASan/UBSan CTest 35/35 PASS（75.21秒）。
+  - `audit` と `mcp` の回帰を `tests/test_audit.cpp` / `tests/test_mcp.cpp` に追加、Playwright は `tests/test_cli.cpp`、TUI copy は `tests/test_tui.cpp` / `tests/test_tui_render.c` に追加。
+- 未検証範囲: 実 browser の新 format 受け入れ、OS 実機での MCP クライアント接続、実 credential を使った認証成立。機能は main に追加済みで、v0.6.5 release asset には含まれない。
