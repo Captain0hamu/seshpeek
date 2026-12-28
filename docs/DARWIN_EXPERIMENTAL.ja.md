@@ -65,7 +65,7 @@ Linux host で native C17 build と既存回帰 suite の一部を実行した�
 
 - Native build（`-DBSESS_EXPERIMENTAL_DARWIN=ON -DBUILD_TESTING=ON`）および CTest `18/18 PASS`
 - `seshui --redact` TUI（Kitty / `xterm-kitty`）での遷移・操作・終了後端末復元 PASS
-- 隔離した合成 Firefox profile での `cookies` / `storage` PASS、`passwords`（NSS SDR）は Homebrew `nss` 等を `SESHPEEK_NSS_LIBRARY` で明示指定した場合に PASS
+- 隔離した合成 Firefox profile での `cookies` / `storage` / `passwords`（NSS SDR）PASS。`passwords` は Homebrew `nss` の自動検出と `SESHPEEK_NSS_LIBRARY` の明示指定に対応し、`Firefox.app` 同梱 `libnss3.dylib` では同階層の `@rpath/libmozglue.dylib` を preload する
 - 隔離した Google Chrome `159.0.8154.113` 一時 `--user-data-dir` での確認: `doctor` PASS および `passwords` の read-only Keychain 取得（`chrome-secret-read`, `authorization_verified: true`）までは PASS したが、Chrome 159 が `v10` ではなく `v11` で保存していたため `cookies` / `passwords` 復号は FAIL（未対応）
 
 x86_64 macOS 実機確認・Chrome `v11` 復号・managed live・Mach-O 配布 / signing / notarization は引き続き未検証・未対応である。
