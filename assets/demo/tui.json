@@ -3,8 +3,8 @@
   "fixture": "synthetic Firefox; .test only; DUMMY/TEST values",
   "fixture_payload_sha256": "0914ad60937da938a0fb1209904c19df5eef81ee5644e34ba64f0ad0c6eef137",
   "generator_sha256": "b94f3ef56b6097870ba92588d1ac177ab2984273768a82f9e23a15e11c866cbb",
-  "binary_sha256": "5bab0dcf1108b9444f6771f132372534065d1048a5d9d6a17718e644a64f5e1f",
-  "gif_sha256": "df41c5facfc3d7b8a73b98b35ebc0baba28130456c97ab6ed61f54c429795077",
+  "binary_sha256": "2c8eb12c29ef47b4566c4eac195d052d452c61775743139f9e840a06f03a0439",
+  "gif_sha256": "aecd9cc76d087a66e05fa15eb5c74d7fdb2702d2e537657c54496d7e008677b7",
   "font_file": "/nix/store/nq6mpmxaqgkr374a3sxhlf1h9jsy2rgh-dejavu-fonts-2.37/share/fonts/truetype/DejaVuSansMono.ttf",
   "font_sha256": "9d9bfebceb1c3f6f4ad383ded568a6926086208f43f7f92f92f7e93a1383fa38",
   "columns": 106,
@@ -18,7 +18,7 @@
     "pyte": "0.8.2",
     "Pillow": "13.0.0"
   },
-  "pty_bytes_sha256": "d507a7145c580ad9b69ae3874db3ce5aea400b18483a03bd78f374822a9ec751",
+  "pty_bytes_sha256": "b6e25b603de8a813ce364e2ef1021249c015d7d9b3b7205ea85b376da7821a30",
   "redaction": "--redact; dummy values absent from PTY bytes",
   "command": [
     "seshpeek",
@@ -73,7 +73,7 @@
       "acknowledgement": "Result [REDACTED]",
       "selected": null,
       "duration_ms": 2000,
-      "screen_sha256": "11fe98f701e8d5401333db21525fc769c14a3b2122196d2ce2114c872fd94b2f"
+      "screen_sha256": "c1dea6d7533d7beaa76e019bc469ad9211b63ef64e538588861e295f78e8fb0b"
     },
     {
       "keys_hex": "6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
