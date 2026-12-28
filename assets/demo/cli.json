@@ -3,10 +3,10 @@
   "mode": "cli",
   "generator_version": 1,
   "python_version": "3.14.10",
-  "binary_version": "seshpeek 0.6.5",
+  "binary_version": "seshpeek 0.7.0",
   "source": {
     "available": true,
-    "commit": "14b04e3c0932cfee8ec1fa7e6b07f7b4ab69bc48",
+    "commit": "61136b49d38e7d0e9b6800e7a1086130a0bc1ec5",
     "dirty": true,
     "status": [
       " M BUILDING.md",
@@ -17,14 +17,14 @@
       " M include/bsess_brand.h",
       " M release.json"
     ],
-    "tracked_diff_sha256": "f124de1234801a6d61d891edf95fd34bf222259c244be9bc3b89b1dca92247dc",
+    "tracked_diff_sha256": "1b40a8855eaac3869f62814d865017a6ce9957320e8de58fdca9e7d2be5af9b6",
     "scope": "Local CMake source tree at recording; not a public binary identity claim"
   },
   "fixture": "synthetic Firefox; .test only; DUMMY/TEST values",
   "fixture_version": 1,
   "fixture_payload_sha256": "0914ad60937da938a0fb1209904c19df5eef81ee5644e34ba64f0ad0c6eef137",
   "generator_sha256": "b94f3ef56b6097870ba92588d1ac177ab2984273768a82f9e23a15e11c866cbb",
-  "binary_sha256": "484b0f9d7eea16354ef4f1194f692dc9826d7579a98aef5594d4cf8cee8ade0f",
+  "binary_sha256": "5bab0dcf1108b9444f6771f132372534065d1048a5d9d6a17718e644a64f5e1f",
   "gif_sha256": "67a9eea9f1b9b8bd074e5a8e2a638de067f41730553acd8cb1cf01790df85a89",
   "font_file": "/nix/store/nq6mpmxaqgkr374a3sxhlf1h9jsy2rgh-dejavu-fonts-2.37/share/fonts/truetype/DejaVuSansMono.ttf",
   "font_sha256": "9d9bfebceb1c3f6f4ad383ded568a6926086208f43f7f92f92f7e93a1383fa38",

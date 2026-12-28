@@ -3,8 +3,8 @@
   "fixture": "synthetic Firefox; .test only; DUMMY/TEST values",
   "fixture_payload_sha256": "0914ad60937da938a0fb1209904c19df5eef81ee5644e34ba64f0ad0c6eef137",
   "generator_sha256": "b94f3ef56b6097870ba92588d1ac177ab2984273768a82f9e23a15e11c866cbb",
-  "binary_sha256": "484b0f9d7eea16354ef4f1194f692dc9826d7579a98aef5594d4cf8cee8ade0f",
-  "gif_sha256": "3e7a184f7a275592a88041ac670ecb8974d11834ad89754ef2398b4da74c0071",
+  "binary_sha256": "5bab0dcf1108b9444f6771f132372534065d1048a5d9d6a17718e644a64f5e1f",
+  "gif_sha256": "df41c5facfc3d7b8a73b98b35ebc0baba28130456c97ab6ed61f54c429795077",
   "font_file": "/nix/store/nq6mpmxaqgkr374a3sxhlf1h9jsy2rgh-dejavu-fonts-2.37/share/fonts/truetype/DejaVuSansMono.ttf",
   "font_sha256": "9d9bfebceb1c3f6f4ad383ded568a6926086208f43f7f92f92f7e93a1383fa38",
   "columns": 106,
@@ -18,7 +18,7 @@
     "pyte": "0.8.2",
     "Pillow": "13.0.0"
   },
-  "pty_bytes_sha256": "3f8bdee3aac6c76f69dd4f7723d390f5da701c59fc9af1b09470eeb0b32f3344",
+  "pty_bytes_sha256": "d507a7145c580ad9b69ae3874db3ce5aea400b18483a03bd78f374822a9ec751",
   "redaction": "--redact; dummy values absent from PTY bytes",
   "command": [
     "seshpeek",
@@ -73,14 +73,14 @@
       "acknowledgement": "Result [REDACTED]",
       "selected": null,
       "duration_ms": 2000,
-      "screen_sha256": "8968218d549706a16843820341156a414072ffb1758589034c1cbef9957d0705"
+      "screen_sha256": "11fe98f701e8d5401333db21525fc769c14a3b2122196d2ce2114c872fd94b2f"
     },
     {
       "keys_hex": "6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a6a",
       "acknowledgement": "Result [REDACTED]",
       "selected": null,
       "duration_ms": 2400,
-      "screen_sha256": "5f59e6ec87342ee14ba150270aa278a9bb86af3114366fb433cb0944eeee0c95"
+      "screen_sha256": "f475b5cc591042c3795732416f0516a9b2e3c14dda55ef355b887a03a0e9e02f"
     },
     {
       "keys_hex": "68",
@@ -101,7 +101,7 @@
       "acknowledgement": "Help / key bindings",
       "selected": null,
       "duration_ms": 2200,
-      "screen_sha256": "952e3afb14db2f285c2db531af5ea6e8fc6a11f175981ee902f5659029cfbeab"
+      "screen_sha256": "6b97cdef6f62afe7e668446c1d63443ba75cc504ae7074c4b99a5e70c76f886e"
     },
     {
       "keys_hex": "3f",

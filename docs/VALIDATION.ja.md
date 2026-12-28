@@ -2003,3 +2003,14 @@ Firefox copy の bytes は native source metadata に別途記録する。
   - Release CTest 35/35 PASS（72.53秒）、ASan/UBSan CTest 35/35 PASS（75.21秒）。
   - `audit` と `mcp` の回帰を `tests/test_audit.cpp` / `tests/test_mcp.cpp` に追加、Playwright は `tests/test_cli.cpp`、TUI copy は `tests/test_tui.cpp` / `tests/test_tui_render.c` に追加。
 - 未検証範囲: 実 browser の新 format 受け入れ、OS 実機での MCP クライアント接続、実 credential を使った認証成立。機能は main に追加済みで、v0.6.5 release asset には含まれない。
+
+
+## Release 0.7.0 prep（TUI copy / Playwright / audit / MCP、2026-12-28）
+
+- 対象: main `61136b4` ベースの release 差分、verification `7473b0ad65a6c8361963fd35083b76af05a262e4`。
+- `release.json` / `include/bsess_brand.h` を `0.7.0`。BUILDING / INSTALL / DARWIN_EXPERIMENTAL / demo metadata を更新。
+- 0.6.5 以降の main 追加分: Playwright `storageState` 出力、`audit` 静的衛生検査、`seshpeek mcp` stdio MCP サーバ、
+  `seshui` Cookie の OSC 52 curl コピー、README ライセンス要約・macOS 検証状態更新。
+- ローカル実測（Linux/NixOS x86_64）: Release CTest 35/35 PASS（75.07秒）、ASan/UBSan CTest 35/35 PASS（75.06秒）。
+  合成 TUI/CLI demo を `seshpeek 0.7.0` で再録画し、`test_demo.py` 実 PTY/GIF 11 tests PASS。
+- 以降の CI / publish / asset 検証結果は Release 0.7.0 節へ追記する。
