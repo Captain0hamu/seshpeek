@@ -265,8 +265,9 @@ tool を収録し、展開後は同梱の materials `SHA256SUMS` を検証でき
 
 ## 開発者向け明示 smoke
 
-検証・配布用の `tests/` と `tools/` は application repo に含めず、`verification.json` で固定した
-外部 verification checkout に置く（開発手順は CONTRIBUTING を参照）。
+通常の functional / runtime tests は application repo の `tests/` に置く。共通テスト harness、
+release / installer / smoke / 検証ツールの tests と配布用 `tools/` は `verification.json` で固定した
+外部 verification checkout に置く（テスト手順と編集先は [CONTRIBUTING](../CONTRIBUTING.md) を参照）。
 開発 main の installer は verification checkout の `install.sh.in` から
 `tools/build-release.py --source-dir /absolute/path/to/application --generate --output-file /absolute/path/outside/install.sh`
 で生成する。application repo やその source tree 内に `install.sh` を置かない。

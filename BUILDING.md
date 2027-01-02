@@ -63,8 +63,10 @@ runtime の managed browser 検証は別 gate です。
   GNU grep の byte-offset 出力、`sha256sum` / `shasum`、network mode では curl が必要で、
   `--path auto` はさらに `cp --attributes-only` / `dd iflag=...` を使います。
   中断復旧・保持契約の詳細は `install.sh --help` と [docs/INSTALL.ja.md](docs/INSTALL.ja.md) を参照してください。
-- 検証・配布用の `tests/` / `tools/` と installer template は application repo に含めず、
-  `verification.json` で固定した外部 verification checkout に置きます（テスト手順は [CONTRIBUTING](CONTRIBUTING.md)）。
+- 通常の functional / runtime tests は application repo の `tests/` に置きます。
+  共通テスト harness、release / installer / smoke / 検証ツールの tests、配布用 `tools/` と installer template は
+  `verification.json` で固定した外部 verification checkout に置きます
+  （テスト手順と編集先は [CONTRIBUTING](CONTRIBUTING.md)）。
 - macOS は配布 binary / installer / signing / notarization を未提供です。
 
 ## macOS（実験的・Firefox / Chrome offline source）
